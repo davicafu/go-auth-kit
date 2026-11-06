@@ -1,0 +1,40 @@
+package goauth
+
+import "errors"
+
+var (
+	// ErrInvalidConfig reports a Config or constructor argument that is
+	// missing or unsafe. New and the constructors wrap it with details.
+	ErrInvalidConfig = errors.New("goauth: invalid config")
+
+	// ErrInvalidCredentials is the only error Login returns for a wrong
+	// email, a wrong password or a disabled account, so callers cannot
+	// tell which one happened.
+	ErrInvalidCredentials = errors.New("goauth: invalid credentials")
+
+	// ErrInvalidEmail reports an email address that cannot be parsed.
+	ErrInvalidEmail = errors.New("goauth: invalid email")
+
+	// ErrEmailTaken reports that a user with the same email already exists.
+	ErrEmailTaken = errors.New("goauth: email already registered")
+
+	// ErrPasswordTooShort reports a password below the configured minimum length.
+	ErrPasswordTooShort = errors.New("goauth: password too short")
+
+	// ErrPasswordTooLong reports a password above bcrypt's 72-byte limit.
+	// Longer inputs are rejected instead of silently truncated.
+	ErrPasswordTooLong = errors.New("goauth: password too long")
+
+	// ErrPasswordRejected wraps an error returned by the configured
+	// password policy check (for example a breach-check callback).
+	ErrPasswordRejected = errors.New("goauth: password rejected by policy")
+
+	// ErrPasswordHashChanged is returned by UserStore.UpdatePasswordHash
+	// when the stored hash no longer equals the expected old hash, so a
+	// concurrent password change is never overwritten.
+	ErrPasswordHashChanged = errors.New("goauth: password hash changed concurrently")
+
+	// ErrUserNotFound is returned by UserStore implementations when no
+	// user matches. Login never returns it to callers.
+	ErrUserNotFound = errors.New("goauth: user not found")
+)
