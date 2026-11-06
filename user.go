@@ -28,6 +28,8 @@ type UserStore interface {
 	Create(ctx context.Context, u User) error
 	// GetByEmail returns the user with that email, or ErrUserNotFound.
 	GetByEmail(ctx context.Context, email string) (User, error)
+	// GetByID returns the user with that ID, or ErrUserNotFound.
+	GetByID(ctx context.Context, id string) (User, error)
 	// UpdatePasswordHash replaces the password hash and UpdatedAt of the
 	// user with that ID, leaving every other field untouched, only if the
 	// stored hash still equals oldHash (compare-and-swap). It returns

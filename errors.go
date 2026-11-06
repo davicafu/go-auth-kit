@@ -34,6 +34,10 @@ var (
 	// concurrent password change is never overwritten.
 	ErrPasswordHashChanged = errors.New("goauth: password hash changed concurrently")
 
+	// ErrTokenNotFound is returned by SessionStore and RefreshTokenStore
+	// implementations when no session or token matches the hash.
+	ErrTokenNotFound = errors.New("goauth: token not found")
+
 	// ErrUserNotFound is returned by UserStore implementations when no
 	// user matches. Login never returns it to callers.
 	ErrUserNotFound = errors.New("goauth: user not found")

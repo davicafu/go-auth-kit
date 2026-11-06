@@ -58,6 +58,17 @@ func (s *UserStore) GetByEmail(_ context.Context, email string) (goauth.User, er
 	return s.byID[id], nil
 }
 
+// GetByID implements goauth.UserStore.
+func (s *UserStore) GetByID(_ context.Context, id string) (goauth.User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.byID[id]
+	if !ok {
+		return goauth.User{}, goauth.ErrUserNotFound
+	}
+	return u, nil
+}
+
 // UpdatePasswordHash implements goauth.UserStore.
 func (s *UserStore) UpdatePasswordHash(_ context.Context, id, oldHash, newHash string, updatedAt time.Time) error {
 	s.mu.Lock()

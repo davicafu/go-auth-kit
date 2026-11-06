@@ -40,6 +40,28 @@ func TestUserStore(t *testing.T, newStore func(t *testing.T) goauth.UserStore) {
 		}
 	})
 
+	t.Run("created user is found by ID", func(t *testing.T) {
+		s := newStore(t)
+		want := user("u1", "ada@example.com")
+		if err := s.Create(ctx, want); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		got, err := s.GetByID(ctx, "u1")
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		if !sameUser(got, want) {
+			t.Fatalf("GetByID = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("unknown ID returns ErrUserNotFound", func(t *testing.T) {
+		s := newStore(t)
+		if _, err := s.GetByID(ctx, "missing"); !errors.Is(err, goauth.ErrUserNotFound) {
+			t.Fatalf("got %v, want ErrUserNotFound", err)
+		}
+	})
+
 	t.Run("unknown email returns ErrUserNotFound", func(t *testing.T) {
 		s := newStore(t)
 		if _, err := s.GetByEmail(ctx, "nobody@example.com"); !errors.Is(err, goauth.ErrUserNotFound) {
