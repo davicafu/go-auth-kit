@@ -32,49 +32,65 @@ go get github.com/davicafu/goauth
 
 Requires Go 1.26+.
 
-## Quickstart (target API)
+## Quickstart (works today, in-memory stores)
 
 ```go
-package main
+key, _ := rsa.GenerateKey(rand.Reader, 2048) // in production, load a persistent key
 
-import (
-    "log/slog"
-    "net/http"
-
-    "github.com/davicafu/goauth"
-    "github.com/davicafu/goauth/store/postgres"
-    "github.com/davicafu/goauth/store/redis"
-)
-
-func main() {
-    db := mustOpenPostgres()
-    rdb := mustOpenRedis()
-
-    a, err := goauth.New(goauth.Config{
-        Strategy: goauth.StrategyJWT, // or goauth.StrategyCookie
-        JWT: goauth.JWTConfig{
-            SigningKey: mustLoadRSAKey("AUTH_JWT_PRIVATE_KEY"), // RS256, >= 2048 bits
-            AccessTTL:  15 * time.Minute,
-            RefreshTTL: 30 * 24 * time.Hour,
-        },
-        Users:       postgres.NewUserStore(db),
-        Tokens:      postgres.NewRefreshTokenStore(db),
-        RateLimiter: redis.NewRateLimiter(rdb),
-        Audit:       goauth.NewSlogAuditSink(slog.Default()),
-    })
-    if err != nil {
-        panic(err)
-    }
-
-    mux := http.NewServeMux()
-    mux.Handle("/auth/", a.Handler()) // register, login, logout, refresh, oauth, password reset
-
-    // Protected routes
-    mux.Handle("/admin/", a.Authenticate(a.RequireRole("admin")(adminHandler())))
-    mux.Handle("/reports", a.Authenticate(a.RequirePermission("reports:read")(reportsHandler())))
-
-    http.ListenAndServe(":8080", mux)
+a, err := goauth.New(goauth.Config{
+    Strategy:      goauth.StrategyJWT, // or goauth.StrategyCookie with Sessions
+    Users:         memory.NewUserStore(),
+    RefreshTokens: memory.NewRefreshTokenStore(),
+    JWT: goauth.JWTConfig{
+        SigningKey: key, // RS256, >= 2048 bits
+        Issuer:     "https://auth.example.com",
+        Audience:   "example-api",
+    },
+})
+if err != nil {
+    log.Fatal(err)
 }
+
+mux := http.NewServeMux()
+mux.Handle("/auth/", http.StripPrefix("/auth", a.Handler())) // register, login, logout, logout-all, refresh, me
+mux.Handle("GET /.well-known/jwks.json", a.JWKSHandler())    // public keys for any verifier
+mux.Handle("GET /hello", a.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    id, _ := goauth.FromContext(r.Context())
+    fmt.Fprintf(w, "hello %s", id.Email)
+})))
+http.ListenAndServe(":8080", mux)
+```
+
+The same code is compiled as [`Example`](./example_test.go). Try it:
+
+```bash
+curl -X POST localhost:8080/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct horse"}'
+curl -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct horse"}'
+curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
+```
+
+## Target API (later milestones)
+
+Persistent stores (M4), RBAC (M3), rate limiting and audit (M5):
+
+```go
+a, err := goauth.New(goauth.Config{
+    Strategy:      goauth.StrategyJWT,
+    Users:         postgres.NewUserStore(db),
+    RefreshTokens: postgres.NewRefreshTokenStore(db),
+    JWT: goauth.JWTConfig{
+        SigningKey: mustLoadRSAKey("AUTH_JWT_PRIVATE_KEY"),
+        Issuer:     "https://auth.example.com",
+        Audience:   "example-api",
+    },
+    RateLimiter: redis.NewRateLimiter(rdb),
+    Audit:       goauth.NewSlogAuditSink(slog.Default()),
+})
+
+mux.Handle("/admin/", a.Authenticate(a.RequireRole("admin")(adminHandler())))
+mux.Handle("/reports", a.Authenticate(a.RequirePermission("reports:read")(reportsHandler())))
 ```
 
 ### With chi / gin / echo

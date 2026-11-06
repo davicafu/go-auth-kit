@@ -17,7 +17,7 @@ var ctx = context.Background()
 
 func newAuth(t *testing.T, users goauth.UserStore, mutate ...func(*goauth.Config)) *goauth.Auth {
 	t.Helper()
-	cfg := goauth.Config{Users: users, Password: goauth.PasswordConfig{BcryptCost: testCost}}
+	cfg := cookieConfig(users, memory.NewSessionStore())
 	for _, m := range mutate {
 		m(&cfg)
 	}
@@ -33,14 +33,14 @@ func newAuth(t *testing.T, users goauth.UserStore, mutate ...func(*goauth.Config
 func TestNew_RejectsInvalidConfig(t *testing.T) {
 	hasher, _ := goauth.NewBcryptHasher(testCost)
 	cases := map[string]goauth.Config{
-		"missing user store": {},
-		"bcrypt cost too low": {Users: memory.NewUserStore(),
+		"missing user store": {Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore()},
+		"bcrypt cost too low": {Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(),
 			Password: goauth.PasswordConfig{BcryptCost: 3}},
-		"min length above bcrypt limit with default hasher": {Users: memory.NewUserStore(),
+		"min length above bcrypt limit with default hasher": {Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(),
 			Password: goauth.PasswordConfig{MinLength: 73}},
-		"negative min length": {Users: memory.NewUserStore(),
+		"negative min length": {Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(),
 			Password: goauth.PasswordConfig{MinLength: -1}},
-		"hasher and bcrypt cost both set": {Users: memory.NewUserStore(), Hasher: hasher,
+		"hasher and bcrypt cost both set": {Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(), Hasher: hasher,
 			Password: goauth.PasswordConfig{BcryptCost: testCost}},
 	}
 	for name, cfg := range cases {
@@ -54,7 +54,7 @@ func TestNew_RejectsInvalidConfig(t *testing.T) {
 
 func TestNew_SecureDefaults(t *testing.T) {
 	users := memory.NewUserStore()
-	a, err := goauth.New(goauth.Config{Users: users})
+	a, err := goauth.New(goauth.Config{Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: users})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -210,7 +210,7 @@ func (h *countingHasher) Verify(ctx context.Context, hash, pw string) (bool, err
 func TestLogin_UnknownEmailStillComparesAHash(t *testing.T) {
 	inner, _ := goauth.NewBcryptHasher(testCost)
 	h := &countingHasher{PasswordHasher: inner}
-	a, err := goauth.New(goauth.Config{Users: memory.NewUserStore(), Hasher: h})
+	a, err := goauth.New(goauth.Config{Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(), Hasher: h})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -282,7 +282,7 @@ func (plainHasher) Verify(_ context.Context, hash, pw string) (bool, error) {
 func (plainHasher) NeedsRehash(string) bool { return false }
 
 func TestRegister_ByteLimitBelongsToTheHasher(t *testing.T) {
-	a, err := goauth.New(goauth.Config{Users: memory.NewUserStore(), Hasher: plainHasher{},
+	a, err := goauth.New(goauth.Config{Strategy: goauth.StrategyCookie, Sessions: memory.NewSessionStore(), Users: memory.NewUserStore(), Hasher: plainHasher{},
 		Password: goauth.PasswordConfig{MinLength: 80}})
 	if err != nil {
 		t.Fatalf("New with custom hasher and MinLength 80: %v", err)

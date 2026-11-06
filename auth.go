@@ -1,7 +1,9 @@
 // Package goauth is a reusable authentication module for Go backends.
 //
-// M1 scope: managed-mode registration and login by email and password,
-// with pluggable user storage and password hashing.
+// It provides managed-mode registration and login by email and password,
+// cookie sessions or RS256 JWT access + refresh tokens (one strategy per
+// Auth), an Authenticate middleware and net/http handlers, all on top of
+// pluggable stores.
 package goauth
 
 import (
@@ -9,6 +11,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/mail"
 	"strings"
 	"time"
@@ -22,11 +26,29 @@ const DefaultMinPasswordLength = 8
 
 const maxEmailLength = 254
 
-// Config configures an Auth. Only Users is required; every other field
-// has a production-safe default.
+// Config configures an Auth. Strategy, Users and the stores and keys of
+// the chosen strategy are required; every other field has a
+// production-safe default.
 type Config struct {
+	// Strategy is StrategyCookie or StrategyJWT. Required.
+	Strategy Strategy
 	// Users stores accounts in managed mode. Required.
 	Users UserStore
+	// Sessions stores cookie sessions. Required for StrategyCookie.
+	Sessions SessionStore
+	// RefreshTokens stores refresh tokens. Required for StrategyJWT.
+	RefreshTokens RefreshTokenStore
+	// Cookie configures StrategyCookie.
+	Cookie CookieConfig
+	// JWT configures StrategyJWT.
+	JWT JWTConfig
+	// TrustedOrigins are extra origins ("https://app.example.com") allowed
+	// to send cross-origin state-changing requests under StrategyCookie.
+	TrustedOrigins []string
+	// Logger receives internal errors (never secrets). Nil means slog.Default().
+	Logger *slog.Logger
+	// Now returns the current time. Nil means time.Now. Useful in tests.
+	Now func() time.Time
 	// Hasher overrides the default bcrypt hasher. When set,
 	// Password.BcryptCost must be zero.
 	Hasher PasswordHasher
@@ -56,6 +78,14 @@ type Auth struct {
 	// logins take the same time whether or not the account exists.
 	dummyHash string
 	now       func() time.Time
+	logger    *slog.Logger
+
+	strategy Strategy
+	sessions SessionStore                // StrategyCookie
+	cookie   CookieConfig                // StrategyCookie, defaults resolved
+	csrf     *http.CrossOriginProtection // StrategyCookie
+	tokens   RefreshTokenStore           // StrategyJWT
+	jwt      *jwtKeys                    // StrategyJWT
 }
 
 // New validates cfg and returns an Auth. It returns an error wrapping
@@ -98,14 +128,61 @@ func New(cfg Config) (*Auth, error) {
 		return nil, fmt.Errorf("goauth: create dummy hash: %w", err)
 	}
 
-	return &Auth{
+	a := &Auth{
 		users:     cfg.Users,
 		hasher:    hasher,
 		minLength: minLength,
 		check:     cfg.Password.Check,
 		dummyHash: dummyHash,
-		now:       func() time.Time { return time.Now().UTC() },
-	}, nil
+		now:       cfg.Now,
+		logger:    cfg.Logger,
+		strategy:  cfg.Strategy,
+	}
+	if a.now == nil {
+		a.now = time.Now
+	}
+	if a.logger == nil {
+		a.logger = slog.Default()
+	}
+	if err := a.configureStrategy(cfg); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *Auth) configureStrategy(cfg Config) error {
+	switch cfg.Strategy {
+	case StrategyCookie:
+		if cfg.Sessions == nil {
+			return fmt.Errorf("%w: Sessions store is required for StrategyCookie", ErrInvalidConfig)
+		}
+		cookie, err := resolveCookie(cfg.Cookie)
+		if err != nil {
+			return err
+		}
+		csrf := http.NewCrossOriginProtection()
+		for _, origin := range cfg.TrustedOrigins {
+			if err := csrf.AddTrustedOrigin(origin); err != nil {
+				return fmt.Errorf("%w: trusted origin %q: %w", ErrInvalidConfig, origin, err)
+			}
+		}
+		csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusForbidden, "cross_origin_request")
+		}))
+		a.sessions, a.cookie, a.csrf = cfg.Sessions, cookie, csrf
+	case StrategyJWT:
+		if cfg.RefreshTokens == nil {
+			return fmt.Errorf("%w: RefreshTokens store is required for StrategyJWT", ErrInvalidConfig)
+		}
+		keys, err := newJWTKeys(cfg.JWT)
+		if err != nil {
+			return err
+		}
+		a.tokens, a.jwt = cfg.RefreshTokens, keys
+	default:
+		return fmt.Errorf("%w: Strategy must be StrategyCookie or StrategyJWT", ErrInvalidConfig)
+	}
+	return nil
 }
 
 // Register creates a managed-mode account. It returns ErrInvalidEmail,
@@ -166,7 +243,7 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// The hash is empty or corrupted. Fail closed with the generic error
 		// so the response does not reveal that the account exists, and pay
 		// for a comparison so the timing does not either.
-		// TODO(M5): report the unusable hash through the AuditSink.
+		a.logger.WarnContext(ctx, "goauth: unusable password hash", "user_id", u.ID, "err", err)
 		a.compareDummy(ctx, password)
 		return Identity{}, ErrInvalidCredentials
 	}
@@ -178,14 +255,21 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// Best effort: the credentials are already verified, and failing
 		// the login because the upgrade could not be stored would turn a
 		// storage hiccup into an outage. The upgrade is retried on the next
-		// login. TODO(M5): report the failure through the AuditSink.
-		// The store only writes if the hash is still the one verified here,
-		// so a concurrent password change is never overwritten.
-		if hash, err := a.hasher.Hash(ctx, password); err == nil {
-			_ = a.users.UpdatePasswordHash(ctx, u.ID, u.PasswordHash, hash, a.now())
-		}
+		// login. The store only writes if the hash is still the one
+		// verified here, so a concurrent password change is never overwritten.
+		a.rehash(ctx, u, password)
 	}
 	return Identity{UserID: u.ID, Email: u.Email}, nil
+}
+
+func (a *Auth) rehash(ctx context.Context, u User, password string) {
+	hash, err := a.hasher.Hash(ctx, password)
+	if err == nil {
+		err = a.users.UpdatePasswordHash(ctx, u.ID, u.PasswordHash, hash, a.now())
+	}
+	if err != nil && !errors.Is(err, ErrPasswordHashChanged) {
+		a.logger.WarnContext(ctx, "goauth: rehash password", "user_id", u.ID, "err", err)
+	}
 }
 
 func (a *Auth) compareDummy(ctx context.Context, password string) {
