@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -262,7 +263,9 @@ func (a *Auth) sessionCookie(value string, expires time.Time, maxAge int) *http.
 func clientMetadata(r *http.Request) (userAgent, ip string) {
 	userAgent = r.UserAgent()
 	if len(userAgent) > maxUserAgentSize {
-		userAgent = userAgent[:maxUserAgentSize]
+		// Cutting by bytes can split a rune; drop the partial bytes so
+		// stores with UTF-8 text columns accept the value.
+		userAgent = strings.ToValidUTF8(userAgent[:maxUserAgentSize], "")
 	}
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

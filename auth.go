@@ -47,7 +47,7 @@ type Config struct {
 	TrustedOrigins []string
 	// Logger receives internal errors (never secrets). Nil means slog.Default().
 	Logger *slog.Logger
-	// Now returns the current time. Nil means time.Now. Useful in tests.
+	// Now returns the current time. Nil means time.Now in UTC. Useful in tests.
 	Now func() time.Time
 	// Hasher overrides the default bcrypt hasher. When set,
 	// Password.BcryptCost must be zero.
@@ -123,23 +123,17 @@ func New(cfg Config) (*Auth, error) {
 		}
 	}
 
-	dummyHash, err := hasher.Hash(context.Background(), rand.Text())
-	if err != nil {
-		return nil, fmt.Errorf("goauth: create dummy hash: %w", err)
-	}
-
 	a := &Auth{
 		users:     cfg.Users,
 		hasher:    hasher,
 		minLength: minLength,
 		check:     cfg.Password.Check,
-		dummyHash: dummyHash,
 		now:       cfg.Now,
 		logger:    cfg.Logger,
 		strategy:  cfg.Strategy,
 	}
 	if a.now == nil {
-		a.now = time.Now
+		a.now = func() time.Time { return time.Now().UTC() }
 	}
 	if a.logger == nil {
 		a.logger = slog.Default()
@@ -147,6 +141,13 @@ func New(cfg Config) (*Auth, error) {
 	if err := a.configureStrategy(cfg); err != nil {
 		return nil, err
 	}
+
+	// Computed last: it costs a full hash, so invalid configs fail fast.
+	dummyHash, err := hasher.Hash(context.Background(), rand.Text())
+	if err != nil {
+		return nil, fmt.Errorf("goauth: create dummy hash: %w", err)
+	}
+	a.dummyHash = dummyHash
 	return a, nil
 }
 
@@ -167,6 +168,7 @@ func (a *Auth) configureStrategy(cfg Config) error {
 			}
 		}
 		csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
 			writeError(w, http.StatusForbidden, "cross_origin_request")
 		}))
 		a.sessions, a.cookie, a.csrf = cfg.Sessions, cookie, csrf

@@ -1,6 +1,7 @@
 // Package memory provides in-memory implementations of the goauth ports.
-// They are meant for tests and single-instance development; data is lost
-// on restart.
+// They are meant for tests and single-instance development: data is lost
+// on restart, and expired or revoked entries are never purged, so memory
+// grows with every login. Use a persistent store in production.
 package memory
 
 import (

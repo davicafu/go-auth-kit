@@ -63,7 +63,7 @@ func newJWTKeys(c JWTConfig) (*jwtKeys, error) {
 		Keys []jwk `json:"keys"`
 	}
 	for i, pub := range append([]*rsa.PublicKey{&c.SigningKey.PublicKey}, c.VerificationKeys...) {
-		if pub == nil || pub.N.BitLen() < minRSAKeyBits {
+		if pub == nil || pub.N == nil || pub.N.BitLen() < minRSAKeyBits {
 			return nil, fmt.Errorf("%w: RSA keys must be at least %d bits", ErrInvalidConfig, minRSAKeyBits)
 		}
 		j := newJWK(pub)

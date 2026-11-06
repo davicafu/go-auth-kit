@@ -33,7 +33,8 @@ const (
 const (
 	minRSAKeyBits = 2048
 	// touchInterval bounds how often an idle-timeout session is written
-	// back to the store: at most once per interval per session.
+	// back to the store: at most once per interval per session, or every
+	// IdleTimeout/2 when the idle timeout is shorter.
 	touchInterval = time.Minute
 )
 
@@ -62,8 +63,11 @@ type JWTConfig struct {
 	// SigningKey signs new access tokens. Required, at least 2048 bits.
 	SigningKey *rsa.PrivateKey
 	// VerificationKeys are extra public keys accepted for verification and
-	// published in the JWKS. When rotating, keep the previous key here
-	// until every token it signed has expired (AccessTTL).
+	// published in the JWKS (which clients may cache for 5 minutes).
+	// Rotate in three steps so no verifier sees an unknown kid:
+	//  1. add the new public key here and wait at least 5 minutes;
+	//  2. make the new key SigningKey and move the old public key here;
+	//  3. remove the old key after AccessTTL has passed.
 	VerificationKeys []*rsa.PublicKey
 	// Issuer ("iss") and Audience ("aud") of access tokens. Required.
 	Issuer   string
@@ -92,6 +96,12 @@ func resolveCookie(c CookieConfig) (CookieConfig, error) {
 	}
 	if c.TTL == 0 {
 		c.TTL = DefaultSessionTTL
+	}
+	// http.SetCookie silently drops an invalid cookie, which would make
+	// every login "succeed" without a session, so reject it up front.
+	probe := http.Cookie{Name: c.Name, Value: "x", Path: c.Path, Domain: c.Domain} // #nosec G124 -- validation probe, never sent
+	if err := probe.Valid(); err != nil {
+		return c, fmt.Errorf("%w: invalid cookie attributes: %w", ErrInvalidConfig, err)
 	}
 	return c, nil
 }

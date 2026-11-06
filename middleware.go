@@ -102,7 +102,7 @@ func (a *Auth) identifySession(r *http.Request) (Identity, error) {
 		return Identity{}, err
 	}
 
-	if idle > 0 && now.Sub(s.LastSeenAt) >= touchInterval {
+	if idle > 0 && now.Sub(s.LastSeenAt) >= min(touchInterval, idle/2) {
 		if err := a.sessions.Touch(ctx, hash, now); err != nil {
 			// The request is authenticated; a failed touch only shortens
 			// the session's idle window.

@@ -84,3 +84,14 @@ Decisions (approved 2026-11-06: "por ahora esas me valen"):
 - L9 (2026-11-06) Tools: golangci-lint 0 issues; gosec 0 (one documented `#nosec G124`: Secure is configurable, on by default); govulncheck 0 affecting.
 - L10 (2026-11-06) Live check: a demo server built against the local module, exercised with curl (register 201, login, protected 200, no token 401, bad password 401, refresh 200, logout 204, refresh after logout 401, JWKS RS256).
 - L11 (2026-11-06) T6: README quickstart split into "works today" (mirrored by the compiled `Example` in `example_test.go`) and "target API" with the corrected field names (`RefreshTokens`, `JWT.Issuer`, `JWT.Audience`, `http.StripPrefix`, `JWKSHandler`).
+- L12 (2026-11-06) `/code-review high 7ca2e4f..HEAD`: 10 findings, verified against the code.
+  - Fixed. Each had a RED test first, and each RED was observed:
+    - #1: an idle timeout under 1 minute now touches every `IdleTimeout/2`.
+    - #2: the default clock is UTC again (a regression from M1).
+    - #4: an invalid cookie name, path or domain is rejected in `New`.
+    - #6: the User-Agent is truncated to valid UTF-8.
+    - #8: a nil RSA modulus returns `ErrInvalidConfig` instead of panicking.
+    - #9: the dummy hash is computed after validation.
+    - #10: CSRF 403 responses carry `Cache-Control: no-store`.
+  - Documented: #3, key rotation in three steps (publish the new key, wait for the JWKS cache, then sign), in `JWTConfig.VerificationKeys`; #5, the memory adapter never purges entries.
+  - Not changed: #7, two store reads per cookie request. Deliberate, so disabling a user takes effect on the next request; revisit with caching if M4 benchmarks show it matters.

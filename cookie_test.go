@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/davicafu/goauth"
 	"github.com/davicafu/goauth/store/memory"
@@ -43,6 +46,11 @@ func TestNew_RejectsInvalidStrategyConfig(t *testing.T) {
 		"negative idle timeout":        cookieCfg(func(c *goauth.Config) { c.Cookie.IdleTimeout = -time.Second }),
 		"SameSite=None without Secure": cookieCfg(func(c *goauth.Config) {
 			c.Cookie.SameSite, c.Cookie.Insecure = http.SameSiteNoneMode, true
+		}),
+		"cookie name with a space":   cookieCfg(func(c *goauth.Config) { c.Cookie.Name = "my session" }),
+		"cookie path with semicolon": cookieCfg(func(c *goauth.Config) { c.Cookie.Path = "/a;b" }),
+		"jwt verification key without modulus": jwtCfg(func(c *goauth.Config) {
+			c.JWT.VerificationKeys = []*rsa.PublicKey{{}}
 		}),
 		"invalid trusted origin":  cookieCfg(func(c *goauth.Config) { c.TrustedOrigins = []string{"not a url"} }),
 		"jwt without signing key": jwtCfg(func(c *goauth.Config) { c.JWT.SigningKey = nil }),
@@ -265,7 +273,11 @@ func TestCookie_CSRF(t *testing.T) {
 	c := e.loginCookie(t, "ada@example.com")
 	crossSite := withHeader("Sec-Fetch-Site", "cross-site")
 
-	wantStatus(t, e.do(t, "POST", "/auth/logout-all", nil, withCookie(c), crossSite), http.StatusForbidden)
+	denied := e.do(t, "POST", "/auth/logout-all", nil, withCookie(c), crossSite)
+	wantError(t, denied, http.StatusForbidden, "cross_origin_request")
+	if cc := denied.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("CSRF rejection Cache-Control = %q, want no-store", cc)
+	}
 	wantStatus(t, e.do(t, "POST", "/app", nil, withCookie(c), crossSite), http.StatusForbidden)
 	wantStatus(t, e.do(t, "POST", "/auth/login",
 		map[string]string{"email": "ada@example.com", "password": "correct horse"}, crossSite), http.StatusForbidden)
@@ -279,4 +291,52 @@ func TestCookie_CSRF(t *testing.T) {
 func TestCookie_RefreshIsNotAvailable(t *testing.T) {
 	e := newEnv(t, goauth.StrategyCookie)
 	wantStatus(t, e.do(t, "POST", "/auth/refresh", map[string]string{"refresh_token": "x"}), http.StatusNotFound)
+}
+
+func TestCookie_IdleTimeoutShorterThanTouchInterval(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie, func(c *goauth.Config) { c.Cookie.IdleTimeout = 30 * time.Second })
+	e.register(t, "ada@example.com")
+	c := e.loginCookie(t, "ada@example.com")
+
+	for range 4 { // active every 20s: must stay logged in
+		e.clock.Advance(20 * time.Second)
+		wantStatus(t, e.do(t, "GET", "/app", nil, withCookie(c)), http.StatusOK)
+	}
+	e.clock.Advance(30 * time.Second)
+	wantStatus(t, e.do(t, "GET", "/app", nil, withCookie(c)), http.StatusUnauthorized)
+}
+
+func TestCookie_UserAgentIsTruncatedToValidUTF8(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie)
+	e.register(t, "ada@example.com")
+	ua := strings.Repeat("a", 511) + "ñ" // the 2-byte rune straddles the 512-byte limit
+	w := e.do(t, "POST", "/auth/login", map[string]string{"email": "ada@example.com", "password": testPassword},
+		withHeader("User-Agent", ua))
+	wantStatus(t, w, http.StatusOK)
+
+	// SR-2: sessions are stored under the SHA-256 of the cookie value.
+	sum := sha256.Sum256([]byte(sessionCookie(t, w).Value))
+	s, err := e.sessions.Get(context.Background(), hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatalf("Get session: %v", err)
+	}
+	if !utf8.ValidString(s.UserAgent) || len(s.UserAgent) > 512 {
+		t.Fatalf("stored User-Agent invalid or too long (%d bytes)", len(s.UserAgent))
+	}
+}
+
+func TestNew_DefaultClockIsUTC(t *testing.T) {
+	users := memory.NewUserStore()
+	a, err := goauth.New(cookieConfig(users, memory.NewSessionStore()))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	id, err := a.Register(context.Background(), "ada@example.com", testPassword)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	u, _ := users.GetByID(context.Background(), id.UserID)
+	if u.CreatedAt.Location() != time.UTC {
+		t.Fatalf("CreatedAt location = %v, want UTC", u.CreatedAt.Location())
+	}
 }
