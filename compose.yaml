@@ -1,0 +1,25 @@
+# Test dependencies for the store modules. Start with `docker compose up -d`,
+# then run the integration tests with the variables shown in the README.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: goauth
+      POSTGRES_PASSWORD: goauth
+      POSTGRES_DB: goauth_test
+    ports:
+      - "127.0.0.1:55433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "goauth"]
+      interval: 1s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 30

@@ -1,0 +1,68 @@
+# M4 Persistence
+
+Objective: Postgres and Redis implementations of the store ports, SQL migrations, and the shared contract suites running against them (PRODUCT_SPEC.md §8.2, §10, NFR-3, NFR-4, M4).
+Branch: `feat/m4-persistence` (from `feat/m3-rbac`). Test runner: `go test -race ./...` in each module, with Postgres and Redis from `compose.yaml`. Delivery: local commits only, no push.
+
+## Scope
+
+In scope:
+
+- Module `github.com/davicafu/goauth/store/postgres`: `UserStore`, `SessionStore`, `RefreshTokenStore`, `RoleStore`, plus SQL migrations.
+- Module `github.com/davicafu/goauth/store/redis`: `SessionStore`, `RefreshTokenStore`.
+- Every adapter passes the existing `storetest` suites.
+- `compose.yaml` with Postgres and Redis for local and CI tests.
+
+Non-goals (later milestones):
+
+- `ResetTokenStore` (M6, with password reset) and the Redis `RateLimiter` (M5).
+- `UserStore` in Redis (n/a in §8.2).
+- A migration runner: the SQL files work with any tool.
+- Caching role or user reads (M2 review #7, M3 review #5): revisit only with benchmarks.
+
+## Specs
+
+- S1 (G3/D3) "Storage-agnostic core: all persistence behind interfaces, with Postgres, Redis and in-memory implementations."
+- S2 (§8.2) Postgres: UserStore, SessionStore, RefreshTokenStore. Redis: SessionStore, RefreshTokenStore. RoleStore in Postgres (D15, M3 non-goal).
+- S3 (D11) "Framework adapters and store drivers live in their own nested modules. Importing the core must not pull in chi, gin, echo, Postgres or Redis dependencies."
+- S4 (§10) "Migrations are shipped as plain SQL files, usable with any migration tool."
+- S5 (NFR-3) "contract tests shared by all store implementations (the same test suite must pass for Postgres, Redis and memory)."
+- S6 (NFR-4) "Integration tests with real Postgres/Redis (e.g. testcontainers)."
+
+Decisions (approved 2026-11-07: "si, todo bien"):
+
+- C1. Postgres adapter on `database/sql`: one constructor per store, `postgres.NewUserStore(db *sql.DB)` and so on (see L4). The module needs no driver dependency; the app picks one (`pgx/v5/stdlib`, which is also what the tests use, or `lib/pq`). Unique conflicts use `INSERT ... ON CONFLICT DO NOTHING` plus the affected row count, so no driver-specific error types are needed. Trade-off: `pgxpool` users wrap the pool with `stdlib.OpenDBFromPool`, and it is slightly slower than native pgx.
+- C2. Tables are prefixed `goauth_` (`goauth_users`, `goauth_sessions`, `goauth_refresh_tokens`, `goauth_user_roles`) so they do not collide with the app's own `users` table.
+- C3. No foreign keys to `goauth_users`: sessions, tokens and roles store `user_id` as text, so the same tables serve external-identity mode (FR-14), where users live in the app. Deleting a user's rows is the app's job.
+- C4. Migrations in `store/postgres/migrations/0001_init.up.sql` and `.down.sql`, also exported as `postgres.Migrations` (`embed.FS`) for tools that read a filesystem.
+- C5. Redis adapter on `github.com/redis/go-redis/v9`, taking `redis.UniversalClient` (single node, Sentinel, Cluster). Keys expire at `ExpiresAt`; a per-user set indexes sessions and tokens for `DeleteAllForUser` / `RevokeAllForUser`, and Lua scripts keep each write atomic. Keys are prefixed `goauth:` and the prefix is configurable.
+- C6. Integration tests read `GOAUTH_TEST_POSTGRES_DSN` and `GOAUTH_TEST_REDIS_ADDR` and are skipped when unset; `compose.yaml` starts both. This replaces testcontainers, which would add a large dependency tree to each module's `go.mod`. Each test gets an isolated schema (Postgres) or key prefix (Redis).
+- C7. The nested modules require the core through `replace github.com/davicafu/goauth => ../..` until the first tagged release; the release removes it.
+
+## Seams under test (confirmed 2026-11-07)
+
+| Seam | Catches | Misses |
+|------|---------|--------|
+| `storetest.Test*Store` against each Postgres and Redis adapter | Any adapter breaking a port: lookups, conflicts, CAS on password hash, idempotent delete/revoke, per-user isolation, time round-trip | Behaviour under load |
+| Migrations up → down → up on an empty schema | Broken or non-reversible SQL | Upgrades from future schemas |
+| `goauth.New` with the Postgres stores: register → login → `/me` over HTTP, both strategies | Wiring and `time.Time`/NULL mapping as the core uses it | — |
+| Redis expiry: a session or token is gone after its `ExpiresAt` | Keys that never expire (unbounded memory) | — |
+
+## Tasks
+
+- [x] T1 S4 S6: `compose.yaml`, Postgres module skeleton, migrations, test harness with per-test schema. Route: inline.
+- [x] T2 S2 S5: Postgres `UserStore`. Route: inline.
+- [x] T3 S2 S5: Postgres `SessionStore`, `RefreshTokenStore`, `RoleStore`. Route: inline.
+- [ ] T4 S2 S5: Redis module, `SessionStore`, `RefreshTokenStore`, expiry. Route: inline.
+- [ ] T5 S1 S3: end-to-end test with the Postgres stores; README (stores, migrations, how to run integration tests). Route: inline.
+
+## Log
+
+- L1 (2026-11-07) User: "si", to continuing with M4 (Postgres and Redis stores).
+- L2 (2026-11-07) Verified: Docker 20.10.2 with `docker compose` is available locally; the core lowercases emails before they reach `UserStore`, so stores compare emails exactly.
+- L3 (2026-11-07) User approved C1–C7 and the seams: "si, todo bien".
+- L4 (2026-11-07) C1 refined: a single `postgres.New(db)` cannot implement every port, because `UserStore.Create` and `SessionStore.Create` share a name with different signatures. One constructor per store, as in `store/memory`.
+- L5 (2026-11-07) Port 55432 was taken by another local project's container (`rvcheck_db_1`), so `compose.yaml` publishes Postgres on 55433 and Redis on 56379. The project's own containers were left untouched.
+- L6 (2026-11-07) T1: migration up → down → up test passes against Postgres 17 (verified with `-v` that it runs, not skips). Each test uses its own schema through `search_path`.
+- L7 (2026-11-07) T2: RED (`undefined: postgres.NewUserStore`) → GREEN on the shared suite, including 16 concurrent creates with one email. Mutations killed: email conflict not mapped, no CAS, no `ON CONFLICT`. A mutation storing the zero time instead of NULL survived the contract, which cannot see it; a Postgres-specific test now pins NULL, because the shipped schema is part of this adapter's contract.
+- L8 (2026-11-07) T3: RED (`undefined: NewSessionStore`...) → GREEN. Mutations killed: Revoke and RevokeAllForUser overwriting `revoked_at`, silent Touch of an unknown session, DeleteAllForUser touching other users, non-idempotent Assign. Checks for the module: golangci-lint 0, gosec 0, govulncheck 0.
+- L9 (2026-11-07) Expired sessions and tokens are not deleted by the stores (no purge method in the ports); the README will give a cleanup statement instead of adding API outside the approved scope.

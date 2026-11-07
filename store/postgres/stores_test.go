@@ -1,0 +1,27 @@
+package postgres_test
+
+import (
+	"testing"
+
+	"github.com/davicafu/goauth"
+	"github.com/davicafu/goauth/store/postgres"
+	"github.com/davicafu/goauth/storetest"
+)
+
+func TestSessionStore(t *testing.T) {
+	storetest.TestSessionStore(t, func(t *testing.T) goauth.SessionStore {
+		return postgres.NewSessionStore(newDB(t))
+	})
+}
+
+func TestRefreshTokenStore(t *testing.T) {
+	storetest.TestRefreshTokenStore(t, func(t *testing.T) goauth.RefreshTokenStore {
+		return postgres.NewRefreshTokenStore(newDB(t))
+	})
+}
+
+func TestRoleStore(t *testing.T) {
+	storetest.TestRoleStore(t, func(t *testing.T) goauth.RoleStore {
+		return postgres.NewRoleStore(newDB(t))
+	})
+}
