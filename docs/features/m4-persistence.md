@@ -34,7 +34,7 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - C2. Tables are prefixed `goauth_` (`goauth_users`, `goauth_sessions`, `goauth_refresh_tokens`, `goauth_user_roles`) so they do not collide with the app's own `users` table.
 - C3. No foreign keys to `goauth_users`: sessions, tokens and roles store `user_id` as text, so the same tables serve external-identity mode (FR-14), where users live in the app. Deleting a user's rows is the app's job.
 - C4. Migrations in `store/postgres/migrations/0001_init.up.sql` and `.down.sql`, also exported as `postgres.Migrations` (`embed.FS`) for tools that read a filesystem.
-- C5. Redis adapter on `github.com/redis/go-redis/v9`, taking `redis.UniversalClient` (single node, Sentinel, Cluster). Keys expire at `ExpiresAt`; a per-user set indexes sessions and tokens for `DeleteAllForUser` / `RevokeAllForUser`, and Lua scripts keep each write atomic. Keys are prefixed `goauth:` and the prefix is configurable.
+- C5. Redis adapter on `github.com/redis/go-redis/v9`, taking `redis.UniversalClient` (single node and Sentinel; not Cluster, see L10). Requires Redis 7 (`PEXPIRETIME`). Keys expire at `ExpiresAt`; a per-user set indexes sessions and tokens for `DeleteAllForUser` / `RevokeAllForUser`, and Lua scripts keep each write atomic. Keys are prefixed `goauth:` and the prefix is configurable with `WithKeyPrefix`.
 - C6. Integration tests read `GOAUTH_TEST_POSTGRES_DSN` and `GOAUTH_TEST_REDIS_ADDR` and are skipped when unset; `compose.yaml` starts both. This replaces testcontainers, which would add a large dependency tree to each module's `go.mod`. Each test gets an isolated schema (Postgres) or key prefix (Redis).
 - C7. The nested modules require the core through `replace github.com/davicafu/goauth => ../..` until the first tagged release; the release removes it.
 
@@ -52,7 +52,7 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - [x] T1 S4 S6: `compose.yaml`, Postgres module skeleton, migrations, test harness with per-test schema. Route: inline.
 - [x] T2 S2 S5: Postgres `UserStore`. Route: inline.
 - [x] T3 S2 S5: Postgres `SessionStore`, `RefreshTokenStore`, `RoleStore`. Route: inline.
-- [ ] T4 S2 S5: Redis module, `SessionStore`, `RefreshTokenStore`, expiry. Route: inline.
+- [x] T4 S2 S5: Redis module, `SessionStore`, `RefreshTokenStore`, expiry. Route: inline.
 - [ ] T5 S1 S3: end-to-end test with the Postgres stores; README (stores, migrations, how to run integration tests). Route: inline.
 
 ## Log
@@ -66,3 +66,6 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - L7 (2026-11-07) T2: RED (`undefined: postgres.NewUserStore`) → GREEN on the shared suite, including 16 concurrent creates with one email. Mutations killed: email conflict not mapped, no CAS, no `ON CONFLICT`. A mutation storing the zero time instead of NULL survived the contract, which cannot see it; a Postgres-specific test now pins NULL, because the shipped schema is part of this adapter's contract.
 - L8 (2026-11-07) T3: RED (`undefined: NewSessionStore`...) → GREEN. Mutations killed: Revoke and RevokeAllForUser overwriting `revoked_at`, silent Touch of an unknown session, DeleteAllForUser touching other users, non-idempotent Assign. Checks for the module: golangci-lint 0, gosec 0, govulncheck 0.
 - L9 (2026-11-07) Expired sessions and tokens are not deleted by the stores (no purge method in the ports); the README will give a cleanup statement instead of adding API outside the approved scope.
+- L10 (2026-11-07) Deviation from C5: Redis Cluster is not supported. Each script touches an entry and its user index, which land in different hash slots (`CROSSSLOT`), and they cannot share a slot because entries are looked up by hash without the user ID. Documented in the package doc.
+- L11 (2026-11-07) The contract suites for sessions and refresh tokens used fixed 2026-01-02 times, which Redis expires against the real clock. They now use `time.Now()` truncated to seconds, and the port docs state that a store may delete an entry once `ExpiresAt` has passed. Memory and Postgres still pass.
+- L12 (2026-11-07) T4: RED (no package) → GREEN. Mutations killed: entry never expires, index expiry shortened, index never expires, revoke overwrites `revoked_at`, duplicate create overwrites, DeleteAllForUser keeps sessions. Survived: times truncated to milliseconds, which the whole-second contract cannot see and the core does not depend on; accepted as equivalent. Checks for the module: golangci-lint 0, gosec 0, govulncheck 0.

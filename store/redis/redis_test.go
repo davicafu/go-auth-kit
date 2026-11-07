@@ -1,0 +1,122 @@
+package redis_test
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/davicafu/goauth"
+	"github.com/davicafu/goauth/store/redis"
+	"github.com/davicafu/goauth/storetest"
+)
+
+const addrEnv = "GOAUTH_TEST_REDIS_ADDR"
+
+// newClient returns a client and a key prefix unique to the test. Keys
+// under the prefix are deleted when the test ends.
+func newClient(t *testing.T) (goredis.UniversalClient, string) {
+	t.Helper()
+	addr := os.Getenv(addrEnv)
+	if addr == "" {
+		t.Skipf("%s not set; start compose.yaml to run the Redis tests", addrEnv)
+	}
+	c := goredis.NewClient(&goredis.Options{Addr: addr})
+	prefix := "goauth_test:" + rand.Text()[:12] + ":"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, k := range keys(t, c, prefix) {
+			c.Del(ctx, k)
+		}
+		_ = c.Close()
+	})
+	return c, prefix
+}
+
+func keys(t *testing.T, c goredis.UniversalClient, prefix string) []string {
+	t.Helper()
+	var out []string
+	iter := c.Scan(context.Background(), 0, prefix+"*", 100).Iterator()
+	for iter.Next(context.Background()) {
+		out = append(out, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestSessionStore(t *testing.T) {
+	storetest.TestSessionStore(t, func(t *testing.T) goauth.SessionStore {
+		c, prefix := newClient(t)
+		return redis.NewSessionStore(c, redis.WithKeyPrefix(prefix))
+	})
+}
+
+func TestRefreshTokenStore(t *testing.T) {
+	storetest.TestRefreshTokenStore(t, func(t *testing.T) goauth.RefreshTokenStore {
+		c, prefix := newClient(t)
+		return redis.NewRefreshTokenStore(c, redis.WithKeyPrefix(prefix))
+	})
+}
+
+// Every key, including the per-user indexes, expires with the last entry,
+// so Redis memory stays bounded without a cleanup job.
+func TestKeysExpireAtExpiresAt(t *testing.T) {
+	ctx := context.Background()
+	c, prefix := newClient(t)
+	sessions := redis.NewSessionStore(c, redis.WithKeyPrefix(prefix))
+	tokens := redis.NewRefreshTokenStore(c, redis.WithKeyPrefix(prefix))
+	now := time.Now()
+	soon := now.Add(300 * time.Millisecond)
+
+	if err := sessions.Create(ctx, goauth.Session{IDHash: "s1", UserID: "u1", CreatedAt: now,
+		ExpiresAt: soon, LastSeenAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: "t1", UserID: "u1", CreatedAt: now,
+		ExpiresAt: soon}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(keys(t, c, prefix)); n == 0 {
+		t.Fatal("no keys written")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for len(keys(t, c, prefix)) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("keys still present after expiry: %v", keys(t, c, prefix))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := sessions.Get(ctx, "s1"); !errors.Is(err, goauth.ErrTokenNotFound) {
+		t.Fatalf("expired session: got %v, want ErrTokenNotFound", err)
+	}
+}
+
+// The per-user index lives as long as the longest entry it lists.
+func TestUserIndexOutlivesShortEntries(t *testing.T) {
+	ctx := context.Background()
+	c, prefix := newClient(t)
+	sessions := redis.NewSessionStore(c, redis.WithKeyPrefix(prefix))
+	now := time.Now()
+	long := goauth.Session{IDHash: "long", UserID: "u1", CreatedAt: now, ExpiresAt: now.Add(time.Hour), LastSeenAt: now}
+	short := goauth.Session{IDHash: "short", UserID: "u1", CreatedAt: now, ExpiresAt: now.Add(200 * time.Millisecond), LastSeenAt: now}
+	if err := sessions.Create(ctx, long); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Create(ctx, short); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := sessions.DeleteAllForUser(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Get(ctx, "long"); !errors.Is(err, goauth.ErrTokenNotFound) {
+		t.Fatalf("long session survived DeleteAllForUser: %v", err)
+	}
+}

@@ -18,7 +18,7 @@ type Session struct {
 }
 
 // SessionStore persists cookie sessions. Implementations must be safe for
-// concurrent use.
+// concurrent use. They may delete a session once its ExpiresAt has passed.
 type SessionStore interface {
 	// Create stores s. It returns a non-nil error, and stores nothing, if
 	// a session with the same IDHash exists.
@@ -51,7 +51,8 @@ func (t RefreshToken) Revoked() bool { return !t.RevokedAt.IsZero() }
 
 // RefreshTokenStore persists refresh tokens. Implementations must be safe
 // for concurrent use. Revoked tokens are kept (with RevokedAt set) so they
-// can be audited.
+// can be audited; implementations may delete a token once its ExpiresAt
+// has passed.
 type RefreshTokenStore interface {
 	// Create stores t. It returns a non-nil error, and stores nothing, if
 	// a token with the same IDHash exists.

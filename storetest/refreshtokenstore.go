@@ -14,7 +14,9 @@ import (
 func TestRefreshTokenStore(t *testing.T, newStore func(t *testing.T) goauth.RefreshTokenStore) {
 	t.Helper()
 	ctx := context.Background()
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	// Relative to the real clock, because stores may expire entries once
+	// ExpiresAt has passed. Whole seconds survive every store's precision.
+	now := time.Now().UTC().Truncate(time.Second)
 
 	token := func(hash, userID string) goauth.RefreshToken {
 		return goauth.RefreshToken{IDHash: hash, UserID: userID, CreatedAt: now,
