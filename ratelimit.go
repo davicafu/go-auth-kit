@@ -2,6 +2,10 @@ package goauth
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -81,4 +85,67 @@ func (m *memoryRateLimiter) Allow(_ context.Context, key string, limit Limit) (D
 		return Decision{RetryAfter: w.ends.Sub(now)}, nil
 	}
 	return Decision{Allowed: true}, nil
+}
+
+// RateLimits sets the limit of each endpoint and key. A zero Limit uses
+// the default below; Requests -1 turns that limit off.
+type RateLimits struct {
+	LoginPerIP    Limit // default 14 per minute
+	LoginPerEmail Limit // default 7 per 15 minutes
+	RegisterPerIP Limit // default 3 per hour
+	RefreshPerIP  Limit // default 42 per minute
+}
+
+// Default limits, used for zero fields of RateLimits.
+var (
+	DefaultLoginPerIP    = Limit{Requests: 14, Window: time.Minute}
+	DefaultLoginPerEmail = Limit{Requests: 7, Window: 15 * time.Minute}
+	DefaultRegisterPerIP = Limit{Requests: 3, Window: time.Hour}
+	DefaultRefreshPerIP  = Limit{Requests: 42, Window: time.Minute}
+)
+
+func resolveRateLimits(l RateLimits) (RateLimits, error) {
+	for _, f := range []struct {
+		name string
+		l    *Limit
+		def  Limit
+	}{
+		{"LoginPerIP", &l.LoginPerIP, DefaultLoginPerIP},
+		{"LoginPerEmail", &l.LoginPerEmail, DefaultLoginPerEmail},
+		{"RegisterPerIP", &l.RegisterPerIP, DefaultRegisterPerIP},
+		{"RefreshPerIP", &l.RefreshPerIP, DefaultRefreshPerIP},
+	} {
+		switch {
+		case *f.l == Limit{}:
+			*f.l = f.def
+		case f.l.Requests == -1:
+		case f.l.Requests > 0 && f.l.Window > 0:
+		default:
+			return l, fmt.Errorf("%w: RateLimits.%s must be zero, have Requests -1, or positive Requests and Window",
+				ErrInvalidConfig, f.name)
+		}
+	}
+	return l, nil
+}
+
+// allow checks key against limit and, when the limit is exceeded, writes
+// 429 with Retry-After and returns false. A limiter error lets the request
+// through (E4): a cache outage must not become a login outage, and bcrypt
+// still slows guessing.
+func (a *Auth) allow(w http.ResponseWriter, r *http.Request, key string, limit Limit) bool {
+	if limit.Requests < 0 {
+		return true
+	}
+	d, err := a.limiter.Allow(r.Context(), key, limit)
+	if err != nil {
+		a.logger.ErrorContext(r.Context(), "goauth: rate limiter failed, request allowed", "err", err)
+		return true
+	}
+	if d.Allowed {
+		return true
+	}
+	secs := int64(math.Ceil(d.RetryAfter.Seconds()))
+	w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
+	writeError(w, http.StatusTooManyRequests, "rate_limited")
+	return false
 }

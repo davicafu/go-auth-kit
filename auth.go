@@ -51,6 +51,12 @@ type Config struct {
 	Cookie CookieConfig
 	// JWT configures StrategyJWT.
 	JWT JWTConfig
+	// RateLimiter counts requests for RateLimits. Nil means
+	// NewMemoryRateLimiter, whose limits are per process; with several
+	// instances, use a shared limiter such as the Redis one.
+	RateLimiter RateLimiter
+	// RateLimits sets per-endpoint limits. Zero fields use the defaults.
+	RateLimits RateLimits
 	// TrustedProxies are the reverse proxies or load balancers in front of
 	// the service, as CIDR prefixes ("10.0.0.0/8") or addresses. Only
 	// requests from them have their X-Forwarded-For header read to find
@@ -100,6 +106,8 @@ type Auth struct {
 	rolePerms map[string]map[string]struct{}
 
 	proxies trustedProxies
+	limiter RateLimiter
+	limits  RateLimits
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -164,6 +172,13 @@ func New(cfg Config) (*Auth, error) {
 		return nil, err
 	}
 	a.proxies = proxies
+	if a.limits, err = resolveRateLimits(cfg.RateLimits); err != nil {
+		return nil, err
+	}
+	a.limiter = cfg.RateLimiter
+	if a.limiter == nil {
+		a.limiter = newMemoryRateLimiter(a.now)
+	}
 	if err := a.configureRBAC(cfg); err != nil {
 		return nil, err
 	}

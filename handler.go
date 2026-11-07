@@ -71,6 +71,9 @@ type tokenResponse struct {
 }
 
 func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !a.allow(w, r, "register:ip:"+a.clientIP(r), a.limits.RegisterPerIP) {
+		return
+	}
 	var req credentialsRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -95,8 +98,17 @@ func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !a.allow(w, r, "login:ip:"+a.clientIP(r), a.limits.LoginPerIP) {
+		return
+	}
 	var req credentialsRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The email is hashed so a shared limiter (Redis) holds no addresses.
+	// Malformed emails cannot log in, so they are limited by IP only.
+	if email, err := normalizeEmail(req.Email); err == nil &&
+		!a.allow(w, r, "login:email:"+hashToken(email), a.limits.LoginPerEmail) {
 		return
 	}
 	id, err := a.Login(r.Context(), req.Email, req.Password)
@@ -233,6 +245,9 @@ func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 // handleRefresh exchanges a refresh token for a new access token. The
 // refresh token is not rotated (D7).
 func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	if !a.allow(w, r, "refresh:ip:"+a.clientIP(r), a.limits.RefreshPerIP) {
+		return
+	}
 	var req refreshRequest
 	if !decodeJSON(w, r, &req) {
 		return

@@ -15,7 +15,7 @@ In scope:
 
 Non-goals (later milestones):
 
-- Limits and events for password reset and OAuth (M6). The config fields exist so M6 only wires them.
+- Limits and events for password reset and OAuth (M6), which adds its own `RateLimits` fields.
 - Metrics or tracing hooks (NFR-5, post-v1).
 - Account lockout. Rate limits slow guessing; they do not disable accounts.
 
@@ -82,7 +82,7 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
 
 - [x] T1 S1: `RateLimiter` port, contract suite, memory limiter. Route: inline.
 - [x] T2 S5: client IP resolution, `TrustedProxies`; session/token metadata use it. Route: inline.
-- [ ] T3 S2 S3 S4: limits on login, register and refresh, `429`, fail-open. Route: inline.
+- [x] T3 S2 S3 S4: limits on login, register and refresh, `429`, fail-open. Route: inline.
 - [ ] T4 S6 S7 S8 S10: `AuditSink`, slog sink, request ID, events. Route: inline.
 - [ ] T5 S9 S11: leak guard and security test gap pass. Route: inline.
 - [ ] T6 S1: Redis rate limiter in `store/redis`. Route: inline.
@@ -95,3 +95,4 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
 - L3 (2026-11-08) User approved E1–E10 and the seams: "Me parece perfecto pero baja los límites un 30%". E3: login 14/min per IP and 7/15 min per email, register 3/hour, refresh 42/min.
 - L4 (2026-11-08) T1: RED (`undefined: goauth.RateLimiter`) → GREEN. `goauth.NewMemoryRateLimiter` lives in the core because it is the default and `store/memory` imports the core. Mutations killed: no sweep of expired windows, off-by-one on the limit, window never resets, count not stored, no lock (with `-race`).
 - L5 (2026-11-08) T2: RED (`TrustedProxies undefined`) → GREEN. `TrustedProxies` also accepts bare addresses; IPv4-mapped IPv6 peers are recorded as IPv4. Session and refresh-token metadata now use the resolved IP. Mutations killed: any peer trusted, trusted hops not skipped, malformed entries skipped, left-to-right walk, peer not unmapped and a bare address trusting everything (the last two after adding a case each).
+- L6 (2026-11-08) T3: RED (`undefined: goauth.RateLimits`) → GREEN. `RateLimits{LoginPerIP, LoginPerEmail, RegisterPerIP, RefreshPerIP}` with exported defaults. The email key is the SHA-256 of the normalized email, so a shared limiter stores no addresses; malformed emails are limited by IP only, since they cannot log in. The default memory limiter uses `Config.Now`. `TestHandler_RegisterValidation` registers more than 3 accounts, so it turns the register limit off. Mutations killed: each limit removed, email key in clear or not normalized, fail-closed, `Retry-After` truncated, `-1` ignored, no defaults, a default changed, default limiter on the real clock, window not validated. The `ratelimit.exceeded` event comes with T4.

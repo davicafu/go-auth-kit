@@ -76,7 +76,8 @@ func TestNew_RejectsInvalidStrategyConfig(t *testing.T) {
 // --- Handler: input validation (shared by both strategies) ---
 
 func TestHandler_RegisterValidation(t *testing.T) {
-	e := newEnv(t, goauth.StrategyCookie)
+	// More registrations than the default limit; limits are tested apart.
+	e := newEnv(t, goauth.StrategyCookie, withLimits(goauth.RateLimits{RegisterPerIP: limitsOff}))
 
 	got := e.register(t, "  Ada@Example.com")
 	if got["email"] != "ada@example.com" || got["user_id"] == "" {
