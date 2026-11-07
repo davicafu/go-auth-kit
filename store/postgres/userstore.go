@@ -31,7 +31,7 @@ func (s *UserStore) Create(ctx context.Context, u goauth.User) error {
 	if err != nil {
 		return fmt.Errorf("postgres: create user: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	if n, err := rowsAffected(res); err != nil || n == 1 {
 		return err
 	}
 	var taken bool
@@ -83,7 +83,7 @@ func (s *UserStore) UpdatePasswordHash(ctx context.Context, id, oldHash, newHash
 	if err != nil {
 		return fmt.Errorf("postgres: update password hash: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	if n, err := rowsAffected(res); err != nil || n == 1 {
 		return err
 	}
 	var exists bool

@@ -76,7 +76,7 @@ func TestAuthOnPostgres(t *testing.T) {
 			var reg struct {
 				UserID string `json:"user_id"`
 			}
-			_ = json.Unmarshal(w.Body.Bytes(), &reg)
+			decode(t, w, &reg)
 			if err := a.AssignRole(context.Background(), reg.UserID, "viewer"); err != nil {
 				t.Fatal(err)
 			}
@@ -86,13 +86,16 @@ func TestAuthOnPostgres(t *testing.T) {
 			var auth func(*http.Request)
 			var refresh string
 			if strategy == goauth.StrategyJWT {
-				var tok struct {
-					Access  string `json:"access_token"`
-					Refresh string `json:"refresh_token"`
-				}
-				_ = json.Unmarshal(w.Body.Bytes(), &tok)
+				var tok tokens
+				decode(t, w, &tok)
+				// The refresh token round-trips through the store and yields a
+				// working access token (refresh tokens are not rotated, D7).
+				w = do("POST", "/auth/refresh", map[string]string{"refresh_token": tok.Refresh}, nil)
+				want(w, http.StatusOK)
+				var fresh tokens
+				decode(t, w, &fresh)
 				refresh = tok.Refresh
-				auth = func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok.Access) }
+				auth = func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+fresh.Access) }
 			} else {
 				c := w.Result().Cookies()[0]
 				auth = func(r *http.Request) { r.AddCookie(c) }
@@ -102,7 +105,7 @@ func TestAuthOnPostgres(t *testing.T) {
 			w = do("GET", "/auth/me", nil, auth)
 			want(w, http.StatusOK)
 			var me struct{ Roles, Permissions []string }
-			_ = json.Unmarshal(w.Body.Bytes(), &me)
+			decode(t, w, &me)
 			if len(me.Roles) != 1 || me.Roles[0] != "viewer" || len(me.Permissions) != 1 {
 				t.Fatalf("/me = %s", w.Body.String())
 			}
@@ -115,5 +118,17 @@ func TestAuthOnPostgres(t *testing.T) {
 				want(do("GET", "/auth/me", nil, auth), http.StatusUnauthorized)
 			}
 		})
+	}
+}
+
+type tokens struct {
+	Access  string `json:"access_token"`
+	Refresh string `json:"refresh_token"`
+}
+
+func decode(t *testing.T, w *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %s: %v", w.Body.String(), err)
 	}
 }

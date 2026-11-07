@@ -91,10 +91,12 @@ go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens
 ```go
 import (
     "database/sql"
+    "os"
 
     _ "github.com/jackc/pgx/v5/stdlib" // any database/sql Postgres driver works
 
     "github.com/davicafu/goauth/store/postgres"
+    "github.com/davicafu/goauth/store/redis" // only for redis.NewSessionStore
 )
 
 db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
@@ -108,7 +110,7 @@ a, err := goauth.New(goauth.Config{
 })
 ```
 
-- **Migrations.** Apply [`store/postgres/migrations`](./store/postgres/migrations) with any migration tool before starting; they are also exported as `postgres.Migrations` (`embed.FS`). Tables are prefixed `goauth_` and resolved through the connection's `search_path`, so they can live in their own schema. `user_id` columns have no foreign key, so deleting a user's sessions, tokens and roles is up to your application.
+- **Migrations.** Apply [`store/postgres/migrations`](./store/postgres/migrations) with any migration tool before starting; they are also exported as `postgres.Migrations` (`embed.FS`). Tables are prefixed `goauth_` and resolved through the connection's `search_path`, so they can live in their own schema. `user_id` columns have no foreign key, so deleting a user's sessions, tokens and roles is up to your application. With `pgxpool`, wrap the pool with `stdlib.OpenDBFromPool`.
 - **Cleanup.** Postgres keeps expired rows. Run this periodically (for example daily):
 
   ```sql
@@ -116,7 +118,7 @@ a, err := goauth.New(goauth.Config{
   DELETE FROM goauth_refresh_tokens WHERE expires_at < now() - interval '30 days'; -- keep revoked tokens a while for audit
   ```
 
-- **Redis.** Needs Redis 7 or later, single node or Sentinel (Cluster is not supported). Keys expire on their own at `ExpiresAt`; `redis.WithKeyPrefix` changes the default `goauth:` prefix. With `pgxpool`, wrap the pool with `stdlib.OpenDBFromPool`.
+- **Redis.** Needs Redis 7 or later, single node or Sentinel (Cluster is not supported). Keys expire on their own at `ExpiresAt` by the Redis server's clock, so keep it in sync with the application's (NTP); `redis.WithKeyPrefix` changes the default `goauth:` prefix. The constructors panic on a `*redis.ClusterClient`.
 
 ### Running the integration tests
 

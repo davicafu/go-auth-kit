@@ -18,9 +18,10 @@ type SessionStore struct {
 
 var _ goauth.SessionStore = (*SessionStore)(nil)
 
-// NewSessionStore returns a SessionStore that uses c.
+// NewSessionStore returns a SessionStore that uses c. It panics if c is a
+// *goredis.ClusterClient.
 func NewSessionStore(c goredis.UniversalClient, opts ...Option) *SessionStore {
-	return &SessionStore{c: c, prefix: resolve(opts).prefix}
+	return &SessionStore{c: c, prefix: resolve(c, opts).prefix}
 }
 
 func (s *SessionStore) key(idHash string) string   { return s.prefix + "session:" + idHash }
@@ -78,7 +79,7 @@ func (s *SessionStore) Touch(ctx context.Context, idHash string, lastSeenAt time
 var deleteScript = goredis.NewScript(`
 local user = redis.call('HGET', KEYS[1], 'user_id')
 redis.call('DEL', KEYS[1])
-if user then redis.call('SREM', ARGV[1] .. user, ARGV[2]) end
+if user then redis.call('ZREM', ARGV[1] .. user, ARGV[2]) end
 return 1`)
 
 // Delete implements goauth.SessionStore.
@@ -92,7 +93,7 @@ func (s *SessionStore) Delete(ctx context.Context, idHash string) error {
 // deleteAllScript deletes every entry listed in the user index, then the index.
 // KEYS: index. ARGV: entry key prefix.
 var deleteAllScript = goredis.NewScript(`
-for _, m in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+for _, m in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
   redis.call('DEL', ARGV[1] .. m)
 end
 redis.call('DEL', KEYS[1])

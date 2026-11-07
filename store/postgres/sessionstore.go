@@ -78,12 +78,20 @@ func (s *SessionStore) DeleteAllForUser(ctx context.Context, userID string) erro
 
 // oneRow returns notFound unless the statement changed exactly one row.
 func oneRow(res sql.Result, notFound error) error {
-	n, err := res.RowsAffected()
+	n, err := rowsAffected(res)
 	if err != nil {
-		return fmt.Errorf("postgres: rows affected: %w", err)
+		return err
 	}
 	if n != 1 {
 		return notFound
 	}
 	return nil
+}
+
+func rowsAffected(res sql.Result) (int64, error) {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("postgres: rows affected: %w", err)
+	}
+	return n, nil
 }

@@ -120,3 +120,90 @@ func TestUserIndexOutlivesShortEntries(t *testing.T) {
 		t.Fatalf("long session survived DeleteAllForUser: %v", err)
 	}
 }
+
+// Expired members leave the per-user index when the user creates a new
+// entry, so the index of an active user does not grow without bound.
+func TestUserIndexDropsExpiredMembers(t *testing.T) {
+	ctx := context.Background()
+	c, prefix := newClient(t)
+	tokens := redis.NewRefreshTokenStore(c, redis.WithKeyPrefix(prefix))
+	now := time.Now()
+	// A long-lived token keeps the index alive past the short ones.
+	if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: "long", UserID: "u1", CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"old1", "old2"} {
+		if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: h, UserID: "u1", CreatedAt: now,
+			ExpiresAt: now.Add(200 * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(400 * time.Millisecond)
+	now = time.Now()
+	if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: "new", UserID: "u1", CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := c.ZCard(ctx, prefix+"user_refresh:u1").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("index holds %d members, want 2 (long, new)", n)
+	}
+}
+
+// An entry already expired by the Redis clock is an error, not a silent
+// success whose key Redis deletes at once.
+func TestCreateRejectsPastExpiry(t *testing.T) {
+	ctx := context.Background()
+	c, prefix := newClient(t)
+	sessions := redis.NewSessionStore(c, redis.WithKeyPrefix(prefix))
+	past := time.Now().Add(-time.Minute)
+	err := sessions.Create(ctx, goauth.Session{IDHash: "s1", UserID: "u1", CreatedAt: past,
+		ExpiresAt: past.Add(time.Second), LastSeenAt: past})
+	if err == nil {
+		t.Fatal("Create with a past ExpiresAt succeeded")
+	}
+}
+
+// Times past 2262 overflow Unix nanoseconds; they must round-trip.
+func TestFarFutureTimesRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	c, prefix := newClient(t)
+	sessions := redis.NewSessionStore(c, redis.WithKeyPrefix(prefix))
+	now := time.Now().UTC()
+	far := time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC)
+	if err := sessions.Create(ctx, goauth.Session{IDHash: "s1", UserID: "u1", CreatedAt: now,
+		ExpiresAt: far, LastSeenAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sessions.Get(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ExpiresAt.Equal(far) || !got.CreatedAt.Equal(now) {
+		t.Fatalf("times = %v, %v; want %v, %v", got.CreatedAt, got.ExpiresAt, now, far)
+	}
+}
+
+// Redis Cluster is unsupported, so a cluster client fails at wiring time
+// instead of on the first login.
+func TestConstructorsRejectClusterClient(t *testing.T) {
+	c := goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: []string{"127.0.0.1:1"}})
+	defer func() { _ = c.Close() }()
+	for name, build := range map[string]func(){
+		"sessions": func() { redis.NewSessionStore(c) },
+		"tokens":   func() { redis.NewRefreshTokenStore(c) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("no panic for a cluster client")
+				}
+			}()
+			build()
+		})
+	}
+}

@@ -19,9 +19,10 @@ type RefreshTokenStore struct {
 
 var _ goauth.RefreshTokenStore = (*RefreshTokenStore)(nil)
 
-// NewRefreshTokenStore returns a RefreshTokenStore that uses c.
+// NewRefreshTokenStore returns a RefreshTokenStore that uses c. It panics
+// if c is a *goredis.ClusterClient.
 func NewRefreshTokenStore(c goredis.UniversalClient, opts ...Option) *RefreshTokenStore {
-	return &RefreshTokenStore{c: c, prefix: resolve(opts).prefix}
+	return &RefreshTokenStore{c: c, prefix: resolve(c, opts).prefix}
 }
 
 func (s *RefreshTokenStore) key(idHash string) string   { return s.prefix + "refresh:" + idHash }
@@ -57,26 +58,29 @@ func (s *RefreshTokenStore) Get(ctx context.Context, idHash string) (goauth.Refr
 	return t, nil
 }
 
-// revokeScript sets revoked_at on each listed key that exists and is still
-// active, so the first RevokedAt is kept. KEYS: the token, or the user
-// index. ARGV: revokedAt, then "" for a token or the token key prefix for
-// an index.
-var revokeScript = goredis.NewScript(`
+// revokeLua sets revoked_at to ARGV[1] on an active token, so the first
+// RevokedAt is kept.
+const revokeLua = `
 local function revoke(key)
   if redis.call('HGET', key, 'revoked_at') == '' then
     redis.call('HSET', key, 'revoked_at', ARGV[1])
   end
 end
-if ARGV[2] == '' then
-  revoke(KEYS[1])
-else
-  for _, m in ipairs(redis.call('SMEMBERS', KEYS[1])) do revoke(ARGV[2] .. m) end
-end
+`
+
+// KEYS: token. ARGV: revokedAt.
+var revokeOneScript = goredis.NewScript(revokeLua + `
+revoke(KEYS[1])
+return 1`)
+
+// KEYS: user index. ARGV: revokedAt, token key prefix.
+var revokeAllScript = goredis.NewScript(revokeLua + `
+for _, m in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do revoke(ARGV[2] .. m) end
 return 1`)
 
 // Revoke implements goauth.RefreshTokenStore.
 func (s *RefreshTokenStore) Revoke(ctx context.Context, idHash string, at time.Time) error {
-	if err := revokeScript.Run(ctx, s.c, []string{s.key(idHash)}, formatTime(at), "").Err(); err != nil {
+	if err := revokeOneScript.Run(ctx, s.c, []string{s.key(idHash)}, formatTime(at)).Err(); err != nil {
 		return fmt.Errorf("redis: revoke refresh token: %w", err)
 	}
 	return nil
@@ -84,7 +88,7 @@ func (s *RefreshTokenStore) Revoke(ctx context.Context, idHash string, at time.T
 
 // RevokeAllForUser implements goauth.RefreshTokenStore.
 func (s *RefreshTokenStore) RevokeAllForUser(ctx context.Context, userID string, at time.Time) error {
-	err := revokeScript.Run(ctx, s.c, []string{s.index(userID)}, formatTime(at), s.key("")).Err()
+	err := revokeAllScript.Run(ctx, s.c, []string{s.index(userID)}, formatTime(at), s.key("")).Err()
 	if err != nil {
 		return fmt.Errorf("redis: revoke user refresh tokens: %w", err)
 	}

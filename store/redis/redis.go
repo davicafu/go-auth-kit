@@ -2,20 +2,26 @@
 // ports on Redis 7 or later, through github.com/redis/go-redis/v9.
 //
 // Each entry is a hash that expires at its ExpiresAt, so Redis memory stays
-// bounded without a cleanup job. A per-user set indexes the entries for
-// DeleteAllForUser and RevokeAllForUser and expires with the longest entry
-// it lists. Every write is a Lua script, so it is atomic.
+// bounded without a cleanup job. A per-user sorted set, scored by expiry,
+// indexes the entries for DeleteAllForUser and RevokeAllForUser; expired
+// members are dropped whenever the user gets a new entry, and the index
+// itself expires with the longest entry it lists. Every write is a Lua
+// script, so it is atomic.
+//
+// Keys expire by the Redis server's clock, so it must agree with the
+// application's clock (Config.Now): Create rejects an entry that has
+// already expired by Redis time.
 //
 // Single-node and Sentinel deployments are supported. Redis Cluster is not:
 // the scripts touch an entry and its user index together, and those keys
 // cannot share a hash slot because entries are looked up by hash alone.
+// The constructors panic when given a *goredis.ClusterClient.
 package redis
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -33,7 +39,10 @@ type options struct{ prefix string }
 // to share a Redis database between applications.
 func WithKeyPrefix(prefix string) Option { return func(o *options) { o.prefix = prefix } }
 
-func resolve(opts []Option) options {
+func resolve(c goredis.UniversalClient, opts []Option) options {
+	if _, ok := c.(*goredis.ClusterClient); ok {
+		panic("goauth/store/redis: Redis Cluster is not supported")
+	}
 	o := options{prefix: DefaultKeyPrefix}
 	for _, opt := range opts {
 		opt(&o)
@@ -41,17 +50,27 @@ func resolve(opts []Option) options {
 	return o
 }
 
-var errDuplicate = errors.New("redis: duplicate key")
+var (
+	errDuplicate = errors.New("redis: duplicate key")
+	errExpired   = errors.New("redis: ExpiresAt has already passed by the Redis clock")
+)
 
-// createScript stores a hash unless it exists, expires it at ARGV[1] (Unix
-// ms), adds ARGV[2] to the user index and extends the index's expiry.
+// createScript stores a hash unless it exists or has already expired by
+// the Redis clock, expires it at ARGV[1] (Unix ms), drops expired members
+// from the user index, adds ARGV[2] to it scored by expiry and extends the
+// index's expiry. Returns 1 when created, 0 on a duplicate, -1 when expired.
 // KEYS: entry, user index. ARGV: expireAtMs, member, field, value, ...
 var createScript = goredis.NewScript(`
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local exp = tonumber(ARGV[1])
+if exp <= now then return -1 end
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 redis.call('HSET', KEYS[1], unpack(ARGV, 3))
 redis.call('PEXPIREAT', KEYS[1], ARGV[1])
-redis.call('SADD', KEYS[2], ARGV[2])
-if redis.call('PEXPIRETIME', KEYS[2]) < tonumber(ARGV[1]) then
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
+if redis.call('PEXPIRETIME', KEYS[2]) < exp then
   redis.call('PEXPIREAT', KEYS[2], ARGV[1])
 end
 return 1`)
@@ -66,29 +85,33 @@ func create(ctx context.Context, c goredis.UniversalClient, key, index, member s
 	if err != nil {
 		return fmt.Errorf("redis: create: %w", err)
 	}
-	if created == 0 {
+	switch created {
+	case 0:
 		return errDuplicate
+	case -1:
+		return fmt.Errorf("%w: %s", errExpired, expiresAt.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
 }
 
-// formatTime encodes a time as Unix nanoseconds, and the zero time as "".
+// formatTime encodes a time as RFC 3339 with nanoseconds, which unlike
+// Unix nanoseconds covers every year, and the zero time as "".
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return strconv.FormatInt(t.UnixNano(), 10)
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 func parseTime(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
-	n, err := strconv.ParseInt(s, 10, 64)
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("redis: bad time %q: %w", s, err)
 	}
-	return time.Unix(0, n).UTC(), nil
+	return t.UTC(), nil
 }
 
 // parseTimes parses the named fields of h into the given destinations.
