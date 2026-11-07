@@ -50,6 +50,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D13 | JWT access tokens are signed with RS256; every key has a `kid` and the public keys are published as a JWKS | Any app, in any language, can verify tokens with a standard JWT library and the public key, without holding a secret that could also mint tokens. RS256 over EdDSA for the widest library and gateway support; EdDSA can be added later without breaking changes. No HS256 |
 | D14 | Post-v1: a standalone HTTP server (`cmd/goauth-server`, own module) built on the library | Lets non-Go apps use goauth over HTTP. The library stays the product for Go apps; the server only adds configuration, wiring and packaging |
 | D15 | RBAC is hybrid: the role → permissions map is defined in code (`Config.RolePermissions`); user → role assignments live in a `RoleStore` | Changing what a role may do goes through a reviewed PR; assigning a role to a user is a runtime operation. Permission checks need no store read. With JWT, roles are signed into the access token, so a change applies at the next login or refresh |
+| D16 | Rate limits are on by default (in-memory limiter unless one is configured), in fixed windows: login 14/min per IP and 7/15 min per email, register 3/hour per IP, refresh 42/min per IP. A limiter error lets requests through | Brute-force protection without configuration; the per-email limit caps attacks spread over many IPs, at the cost of a 15-minute login block an attacker can trigger for a known email. Failing open keeps a Redis outage from becoming a login outage |
 
 ## 6. Functional requirements
 
@@ -186,7 +187,7 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 - `JWT{SigningKey, VerificationKeys, Issuer, Audience, AccessTTL, RefreshTTL}`
 - `Cookie{Name, Domain, Path, Secure, SameSite, TTL, IdleTimeout}`
 - `Password{BcryptCost, MinLength}`
-- `RateLimits{Login, Register, Refresh, PasswordReset, OAuth}`
+- `RateLimiter`, `RateLimits{LoginPerIP, LoginPerEmail, RegisterPerIP, RefreshPerIP}` (password reset and OAuth limits added with M6)
 - `OAuth{GitHub{...}, Google{...}}`
 - `TrustedProxies`
 - `Audit` sink, `Mailer`, stores
@@ -252,6 +253,5 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 - Who sends the reset email: `Mailer` interface only, or a reference SMTP implementation?
 - OAuth account linking: auto-link by verified email, or require explicit confirmation?
 - Transport for JWT: `Authorization` header only, or also an optional HttpOnly cookie for browser clients?
-- Default rate-limit values per endpoint.
 - Does external-identity mode support password reset, or only OAuth and session/token issuance?
 - Should refresh-token rotation be an optional flag after v1?

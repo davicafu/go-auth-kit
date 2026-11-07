@@ -118,7 +118,7 @@ a, err := goauth.New(goauth.Config{
   DELETE FROM goauth_refresh_tokens WHERE expires_at < now() - interval '30 days'; -- keep revoked tokens a while for audit
   ```
 
-- **Redis.** Needs Redis 7 or later, single node or Sentinel (Cluster is not supported). Keys expire on their own at `ExpiresAt` by the Redis server's clock, so keep it in sync with the application's (NTP); `redis.WithKeyPrefix` changes the default `goauth:` prefix. The constructors panic on a `*redis.ClusterClient`.
+- **Redis.** Needs Redis 7 or later. The session and refresh-token stores need a single node or Sentinel (their constructors panic on a Cluster client); the rate limiter also works on Cluster. Keys expire on their own at `ExpiresAt` by the Redis server's clock, so keep it in sync with the application's (NTP); `redis.WithKeyPrefix` changes the default `goauth:` prefix.
 
 ### Running the integration tests
 
@@ -132,25 +132,7 @@ Without those variables the integration tests are skipped. Every adapter runs th
 
 ## Target API (later milestones)
 
-Rate limiting and audit (M5):
-
-```go
-a, err := goauth.New(goauth.Config{
-    Strategy:      goauth.StrategyJWT,
-    Users:         postgres.NewUserStore(db),
-    RefreshTokens: postgres.NewRefreshTokenStore(db),
-    JWT: goauth.JWTConfig{
-        SigningKey: mustLoadRSAKey("AUTH_JWT_PRIVATE_KEY"),
-        Issuer:     "https://auth.example.com",
-        Audience:   "example-api",
-    },
-    Roles:         postgres.NewRoleStore(db),
-    RateLimiter:   redis.NewRateLimiter(rdb),
-    Audit:       goauth.NewSlogAuditSink(slog.Default()),
-})
-```
-
-### With chi / gin / echo
+Framework adapters (M7):
 
 ```go
 import goauthchi "github.com/davicafu/goauth/adapters/chi"
@@ -202,19 +184,54 @@ All persistence goes through small interfaces (repositories). Reference implemen
 
 ## Rate limiting
 
-Applied to login, register, refresh, password-reset and OAuth endpoints. Keyed by IP and, where relevant, by identifier (email/username). Backends: in-memory (single instance) or Redis (shared across instances).
+On by default. Each limit is a fixed window that starts at the first request for a key; every request counts, successful ones included. A blocked request gets `429 {"error":"rate_limited"}` with `Retry-After` in seconds, before any password is checked.
 
-## Audit logs
-
-Events (login success/failure, logout, token refresh/revoke, password reset requested/completed, OAuth login, role/permission denials, rate-limit hits) are emitted to an `AuditSink`:
+| `RateLimits` field | Key | Default |
+|---|---|---|
+| `LoginPerIP` | client IP | 14 per minute |
+| `LoginPerEmail` | email (stored as its SHA-256) | 7 per 15 minutes |
+| `RegisterPerIP` | client IP | 3 per hour |
+| `RefreshPerIP` | client IP | 42 per minute |
 
 ```go
-type AuditSink interface {
-    Record(ctx context.Context, e AuditEvent) error
+goauth.Config{
+    // ...
+    RateLimiter: redis.NewRateLimiter(rdb), // nil: in-memory, per process
+    RateLimits: goauth.RateLimits{
+        LoginPerIP:    goauth.Limit{Requests: 30, Window: time.Minute},
+        RegisterPerIP: goauth.Limit{Requests: -1}, // off
+    },
+    TrustedProxies: []string{"10.0.0.0/8"}, // your load balancers
 }
 ```
 
-The default sink writes structured logs with `log/slog` to stdout. Secrets, passwords and raw tokens are never logged.
+- **Several instances:** the default in-memory limiter counts per process, so use `redis.NewRateLimiter`, which also works on Redis Cluster.
+- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. Behind a proxy, list it in `TrustedProxies`, or every client shares the proxy's IP and its limit. `X-Forwarded-For` is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP.
+- **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes. Without it, an attack spread over many IPs would have no limit per account.
+- **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
+- Password reset and OAuth limits come with those features (M6).
+
+## Audit logs
+
+Security events go to an `AuditSink`. The default writes each one through `Config.Logger` as an Info record with the message `goauth.audit`:
+
+```go
+type AuditSink interface {
+    Record(ctx context.Context, e goauth.AuditEvent) // no error: auditing never fails a request
+}
+```
+
+| Event | Outcome | Metadata |
+|---|---|---|
+| `register` | `success`, `failure` | `reason`: `email_taken`, `invalid_email`, `weak_password` |
+| `login.success` | `success` | `strategy` |
+| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded |
+| `logout` | `success` | `scope`: `current`, `all` |
+| `token.refresh` | `success`, `failure` | `reason`: `invalid`, `revoked`, `expired`, `disabled` |
+| `authz.denied` | `denied` | `required_roles` or `required_permissions`, `method`, `path` |
+| `ratelimit.exceeded` | `denied` | `endpoint`, `key` (`ip` or `email`) |
+
+Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens and session IDs are never recorded, and a test checks every flow for them. Password reset and OAuth events come in M6.
 
 ## Security notes
 
@@ -232,8 +249,6 @@ goauth/
   httpx/             net/http handlers and middleware
   adapters/          chi, gin, echo
   oauth/             GitHub, Google providers
-  ratelimit/         limiter interface + memory implementation
-  audit/             AuditSink + slog implementation
   store/
     postgres/
     redis/
