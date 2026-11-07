@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -125,7 +124,7 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity)
 	}
 	raw := newOpaqueToken()
 	now := a.now()
-	ua, ip := clientMetadata(r)
+	ua, ip := a.clientMetadata(r)
 	err := a.sessions.Create(ctx, Session{
 		IDHash: hashToken(raw), UserID: id.UserID, CreatedAt: now,
 		ExpiresAt: now.Add(a.cookie.TTL), LastSeenAt: now, UserAgent: ua, IP: ip,
@@ -149,7 +148,7 @@ func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
 	id.Roles = roles
 	raw := newOpaqueToken()
 	now := a.now()
-	ua, ip := clientMetadata(r)
+	ua, ip := a.clientMetadata(r)
 	err = a.tokens.Create(r.Context(), RefreshToken{
 		IDHash: hashToken(raw), UserID: id.UserID, CreatedAt: now,
 		ExpiresAt: now.Add(a.jwt.refreshTTL), UserAgent: ua, IP: ip,
@@ -284,20 +283,15 @@ func (a *Auth) sessionCookie(value string, expires time.Time, maxAge int) *http.
 	}
 }
 
-// clientMetadata records who created a session or token, for audit. The
-// IP is the direct peer; proxy headers are not trusted until M5.
-func clientMetadata(r *http.Request) (userAgent, ip string) {
+// clientMetadata records who created a session or token, for audit.
+func (a *Auth) clientMetadata(r *http.Request) (userAgent, ip string) {
 	userAgent = r.UserAgent()
 	if len(userAgent) > maxUserAgentSize {
 		// Cutting by bytes can split a rune; drop the partial bytes so
 		// stores with UTF-8 text columns accept the value.
 		userAgent = strings.ToValidUTF8(userAgent[:maxUserAgentSize], "")
 	}
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
-	return userAgent, ip
+	return userAgent, a.clientIP(r)
 }
 
 // decodeJSON reads a JSON object of at most maxBodyBytes into dst. On

@@ -1,0 +1,97 @@
+# M5 Hardening
+
+Objective: rate limiting (memory + Redis), trusted client IP resolution, audit events through an `AuditSink` with a `slog` default, and a security test pass (PRODUCT_SPEC.md §6.5b, §6.8, §12, M5).
+Branch: `feat/m5-hardening` (from `feat/m4-persistence`). Test runner: `go test -race ./...` in each module, with Redis from `compose.yaml`. Delivery: local commits only, no push.
+
+## Scope
+
+In scope:
+
+- `RateLimiter` port, memory implementation in the core (the default), Redis implementation in `store/redis`, and a `storetest.TestRateLimiter` contract suite.
+- Limits on login, register and refresh, keyed by client IP and, for login, by email.
+- Client IP resolution with `Config.TrustedProxies`, used by rate limits, audit events and session/token metadata.
+- `AuditSink` port, `NewSlogAuditSink`, and events for the M2–M3 flows.
+- A security test pass against §12, filling only the gaps.
+
+Non-goals (later milestones):
+
+- Limits and events for password reset and OAuth (M6). The config fields exist so M6 only wires them.
+- Metrics or tracing hooks (NFR-5, post-v1).
+- Account lockout. Rate limits slow guessing; they do not disable accounts.
+
+## Specs
+
+- S1 (FR-29) "A `RateLimiter` interface with in-memory and Redis implementations."
+- S2 (FR-30) "Applied to: login, register, refresh, forgot/reset password and OAuth callback."
+- S3 (FR-31) "Keyed by client IP and, where applicable, by identifier (email/username). Limits and windows are configurable per endpoint."
+- S4 (FR-32) "Exceeded limits return `429` with `Retry-After` and generate an audit event."
+- S5 (FR-33) "Client IP resolution must be explicit and configurable (trusted proxies, `X-Forwarded-For` handling) to avoid spoofing."
+- S6 (FR-34) "`AuditSink` interface; default implementation writes structured logs through `log/slog` to stdout."
+- S7 (FR-35) Event types: `register`, `login.success`, `login.failure`, `logout`, `token.refresh`, `token.revoke`, `authz.denied`, `ratelimit.exceeded` (the reset and OAuth events come in M6).
+- S8 (FR-36) "Each event includes timestamp, event type, outcome, user ID (if known), client IP, user agent, request ID and non-sensitive metadata."
+- S9 (FR-37) "Passwords, tokens, session IDs, reset tokens and OAuth codes are **never** logged."
+- S10 (FR-15/FR-19) Both strategies emit the same events and apply the same limits; RBAC denials generate an audit event.
+- S11 (§12) "Security tests: JWT tampering, algorithm confusion, expired/revoked tokens, CSRF, enumeration timing, rate-limit enforcement [...]."
+
+Decisions (approved 2026-11-08, with E3 lowered 30%):
+
+- E1. Port: `RateLimiter{Allow(ctx, key string, limit Limit) (Decision, error)}` with `Limit{Requests int, Window time.Duration}` and `Decision{Allowed bool, RetryAfter time.Duration}`. Fixed-window counter: each call counts, and the window starts at the first request for a key. Trade-off: a client can send up to 2× the limit across a window boundary, in exchange for one `INCR` + `PEXPIRE` in Redis, an exact `Retry-After` and deterministic tests. For login brute force, which runs over hours, that burst is irrelevant.
+- E2. `Config.RateLimiter` nil means the in-memory limiter, so limits are on by default. In-memory limits are per process, so the docs say to use Redis with several instances. `Config.RateLimits` sets each endpoint; a zero `Limit` uses the default, and `Requests: -1` turns that limit off.
+- E3. Default limits (the spec's open question), 30% below the first proposal, rounded down (register 3.5 → 3):
+
+  | Endpoint | Key | Default |
+  |---|---|---|
+  | login | IP | 14 / minute |
+  | login | email | 7 / 15 minutes |
+  | register | IP | 3 / hour |
+  | refresh | IP | 42 / minute |
+
+  Every attempt counts, successful ones included. The per-email limit lets an attacker who knows an email block that account's logins for 15 minutes. That cost is accepted and documented, because without it a distributed attack is unlimited per account.
+- E4. A limiter error (Redis down) fails open: the request goes through and the error is logged at Error. Brute force is still slowed by bcrypt, and a cache outage does not become a login outage. Trade-off: no limits while it lasts.
+- E5. Exceeded: `429 {"error":"rate_limited"}`, `Retry-After` in whole seconds rounded up, and a `ratelimit.exceeded` event with the endpoint and the key kind (`ip` or `email`), never the email itself. The limit is checked before the password is verified, so a blocked request costs no bcrypt.
+- E6. Client IP: `Config.TrustedProxies []string` in CIDR form, validated by `New`. With none set, the IP is the TCP peer and `X-Forwarded-For` is ignored. When the peer is trusted, `X-Forwarded-For` is read right to left, skipping trusted addresses, and the first untrusted one is the client. Every `X-Forwarded-For` header line is used, and a malformed entry stops the walk at the last trusted hop. `Forwarded` (RFC 7239) is not read.
+- E7. Audit port: `AuditSink{Record(ctx, AuditEvent)}`, with no error: an audit failure never fails an auth request, and each sink reports its own failures. `AuditEvent{Time, Type, Outcome, UserID, IP, UserAgent, RequestID string, Metadata map[string]string}`; `Outcome` is `success`, `failure` or `denied`. `Config.Audit` nil means `NewSlogAuditSink(Config.Logger)`, writing at Info with the message `goauth.audit`.
+- E8. Request ID: `Config.RequestID func(*http.Request) string`. Nil reads `X-Request-ID`, keeping up to 128 printable ASCII bytes, since it comes from the client.
+- E9. Events in M5:
+
+  | Event | When | Outcome / metadata |
+  |---|---|---|
+  | `register` | `/register` | success; failure with `reason` (`email_taken`, `invalid_email`, `weak_password`) |
+  | `login.success` | login | user ID, `strategy` |
+  | `login.failure` | login | user ID only when the account exists; the submitted email is never recorded |
+  | `logout` | `/logout`, `/logout-all` | `scope` `current` or `all` |
+  | `token.refresh` | `/refresh` | success, or failure with `reason` (`invalid`, `revoked`, `expired`, `disabled`) |
+  | `authz.denied` | `Require*` | `required_roles` or `required_permissions`; replaces the M3 Warn log |
+  | `ratelimit.exceeded` | 429 | `endpoint`, `key` |
+
+  `token.revoke` is reserved for revocation outside logout (password reset, M6).
+- E10. Leak guard: one test drives every flow through a recording sink and a captured `slog` handler, then fails if any password, raw session ID, raw refresh token or access token appears in an event or log line.
+
+## Seams under test (confirmed 2026-11-08)
+
+| Seam | Catches | Misses |
+|------|---------|--------|
+| `storetest.TestRateLimiter` against the memory and Redis limiters | Counting, window reset, `RetryAfter`, key isolation | Distributed clock skew |
+| `a.Handler()` via `httptest` with a fake clock and a recording `AuditSink`, both strategies | 429 + `Retry-After`, per-IP and per-email keys, limits off with `-1`, fail-open, each event and its fields | Real proxy topologies |
+| Client IP resolution through `Handler` with crafted `RemoteAddr` / `X-Forwarded-For` | Spoofed headers from untrusted peers, multi-hop chains, malformed entries | `Forwarded` header (not read) |
+| `goauth.New` | Invalid `TrustedProxies` CIDR, invalid limits | — |
+| `NewSlogAuditSink` with a captured handler | Field names and level | Other sinks |
+| Leak guard (E10) | Secrets in any event or log line | Secrets in a sink written by the user |
+
+## Tasks
+
+- [x] T1 S1: `RateLimiter` port, contract suite, memory limiter. Route: inline.
+- [x] T2 S5: client IP resolution, `TrustedProxies`; session/token metadata use it. Route: inline.
+- [ ] T3 S2 S3 S4: limits on login, register and refresh, `429`, fail-open. Route: inline.
+- [ ] T4 S6 S7 S8 S10: `AuditSink`, slog sink, request ID, events. Route: inline.
+- [ ] T5 S9 S11: leak guard and security test gap pass. Route: inline.
+- [ ] T6 S1: Redis rate limiter in `store/redis`. Route: inline.
+- [ ] T7: README (rate limits, proxies, audit), example, PRODUCT_SPEC open question on defaults. Route: inline.
+
+## Log
+
+- L1 (2026-11-08) User: "Dale", to continuing with M5.
+- L2 (2026-11-08) Route: all tasks inline. T6 is independent of T2–T5 but small (~150 lines), below the writer trigger.
+- L3 (2026-11-08) User approved E1–E10 and the seams: "Me parece perfecto pero baja los límites un 30%". E3: login 14/min per IP and 7/15 min per email, register 3/hour, refresh 42/min.
+- L4 (2026-11-08) T1: RED (`undefined: goauth.RateLimiter`) → GREEN. `goauth.NewMemoryRateLimiter` lives in the core because it is the default and `store/memory` imports the core. Mutations killed: no sweep of expired windows, off-by-one on the limit, window never resets, count not stored, no lock (with `-race`).
+- L5 (2026-11-08) T2: RED (`TrustedProxies undefined`) → GREEN. `TrustedProxies` also accepts bare addresses; IPv4-mapped IPv6 peers are recorded as IPv4. Session and refresh-token metadata now use the resolved IP. Mutations killed: any peer trusted, trusted hops not skipped, malformed entries skipped, left-to-right walk, peer not unmapped and a bare address trusting everything (the last two after adding a case each).

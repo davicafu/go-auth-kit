@@ -51,6 +51,12 @@ type Config struct {
 	Cookie CookieConfig
 	// JWT configures StrategyJWT.
 	JWT JWTConfig
+	// TrustedProxies are the reverse proxies or load balancers in front of
+	// the service, as CIDR prefixes ("10.0.0.0/8") or addresses. Only
+	// requests from them have their X-Forwarded-For header read to find
+	// the client IP, which rate limits and audit events use. Empty means
+	// the client IP is always the TCP peer.
+	TrustedProxies []string
 	// TrustedOrigins are extra origins ("https://app.example.com") allowed
 	// to send cross-origin state-changing requests under StrategyCookie.
 	TrustedOrigins []string
@@ -92,6 +98,8 @@ type Auth struct {
 	roles RoleStore
 	// rolePerms is a copy of Config.RolePermissions as sets.
 	rolePerms map[string]map[string]struct{}
+
+	proxies trustedProxies
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -151,6 +159,11 @@ func New(cfg Config) (*Auth, error) {
 	if a.logger == nil {
 		a.logger = slog.Default()
 	}
+	proxies, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	a.proxies = proxies
 	if err := a.configureRBAC(cfg); err != nil {
 		return nil, err
 	}
