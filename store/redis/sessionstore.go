@@ -21,7 +21,8 @@ var _ goauth.SessionStore = (*SessionStore)(nil)
 // NewSessionStore returns a SessionStore that uses c. It panics if c is a
 // *goredis.ClusterClient.
 func NewSessionStore(c goredis.UniversalClient, opts ...Option) *SessionStore {
-	return &SessionStore{c: c, prefix: resolve(c, opts).prefix}
+	mustNotBeCluster(c)
+	return &SessionStore{c: c, prefix: resolve(opts).prefix}
 }
 
 func (s *SessionStore) key(idHash string) string   { return s.prefix + "session:" + idHash }

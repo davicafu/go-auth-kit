@@ -207,3 +207,33 @@ func TestConstructorsRejectClusterClient(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimiter(t *testing.T) {
+	storetest.TestRateLimiter(t, func(t *testing.T) goauth.RateLimiter {
+		c, prefix := newClient(t)
+		return redis.NewRateLimiter(c, redis.WithKeyPrefix(prefix))
+	})
+}
+
+// Rate-limit counters expire with their window.
+func TestRateLimiterKeysExpire(t *testing.T) {
+	c, prefix := newClient(t)
+	l := redis.NewRateLimiter(c, redis.WithKeyPrefix(prefix))
+	if _, err := l.Allow(context.Background(), "login:ip:192.0.2.1", goauth.Limit{Requests: 1, Window: 200 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys(t, c, prefix)) != 1 {
+		t.Fatal("no key written")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if k := keys(t, c, prefix); len(k) != 0 {
+		t.Fatalf("keys left after the window: %v", k)
+	}
+}
+
+// The rate limiter touches one key per call, so it works on Redis Cluster.
+func TestRateLimiterAcceptsClusterClient(*testing.T) {
+	c := goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: []string{"127.0.0.1:1"}})
+	defer func() { _ = c.Close() }()
+	redis.NewRateLimiter(c)
+}

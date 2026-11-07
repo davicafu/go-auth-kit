@@ -1,5 +1,5 @@
-// Package redis implements the goauth SessionStore and RefreshTokenStore
-// ports on Redis 7 or later, through github.com/redis/go-redis/v9.
+// Package redis implements the goauth SessionStore, RefreshTokenStore and
+// RateLimiter ports on Redis 7 or later, through github.com/redis/go-redis/v9.
 //
 // Each entry is a hash that expires at its ExpiresAt, so Redis memory stays
 // bounded without a cleanup job. A per-user sorted set, scored by expiry,
@@ -12,10 +12,12 @@
 // application's clock (Config.Now): Create rejects an entry that has
 // already expired by Redis time.
 //
-// Single-node and Sentinel deployments are supported. Redis Cluster is not:
-// the scripts touch an entry and its user index together, and those keys
-// cannot share a hash slot because entries are looked up by hash alone.
-// The constructors panic when given a *goredis.ClusterClient.
+// Single-node and Sentinel deployments are supported. The session and
+// refresh-token stores do not support Redis Cluster: their scripts touch
+// an entry and its user index together, and those keys cannot share a
+// hash slot because entries are looked up by hash alone. Their
+// constructors panic when given a *goredis.ClusterClient. The rate
+// limiter uses one key per call and works on Cluster.
 package redis
 
 import (
@@ -39,10 +41,15 @@ type options struct{ prefix string }
 // to share a Redis database between applications.
 func WithKeyPrefix(prefix string) Option { return func(o *options) { o.prefix = prefix } }
 
-func resolve(c goredis.UniversalClient, opts []Option) options {
+// mustNotBeCluster panics for a Redis Cluster client, which the stores
+// do not support.
+func mustNotBeCluster(c goredis.UniversalClient) {
 	if _, ok := c.(*goredis.ClusterClient); ok {
-		panic("goauth/store/redis: Redis Cluster is not supported")
+		panic("goauth/store/redis: Redis Cluster is not supported by the session and refresh-token stores")
 	}
+}
+
+func resolve(opts []Option) options {
 	o := options{prefix: DefaultKeyPrefix}
 	for _, opt := range opts {
 		opt(&o)

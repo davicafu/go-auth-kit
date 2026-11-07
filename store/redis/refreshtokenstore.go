@@ -22,7 +22,8 @@ var _ goauth.RefreshTokenStore = (*RefreshTokenStore)(nil)
 // NewRefreshTokenStore returns a RefreshTokenStore that uses c. It panics
 // if c is a *goredis.ClusterClient.
 func NewRefreshTokenStore(c goredis.UniversalClient, opts ...Option) *RefreshTokenStore {
-	return &RefreshTokenStore{c: c, prefix: resolve(c, opts).prefix}
+	mustNotBeCluster(c)
+	return &RefreshTokenStore{c: c, prefix: resolve(opts).prefix}
 }
 
 func (s *RefreshTokenStore) key(idHash string) string   { return s.prefix + "refresh:" + idHash }
