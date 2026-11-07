@@ -79,9 +79,58 @@ curl -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
 curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 ```
 
+## Persistent stores
+
+Postgres and Redis adapters live in their own modules, so the core never pulls in a database driver:
+
+```bash
+go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles
+go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens
+```
+
+```go
+import (
+    "database/sql"
+
+    _ "github.com/jackc/pgx/v5/stdlib" // any database/sql Postgres driver works
+
+    "github.com/davicafu/goauth/store/postgres"
+)
+
+db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+// ...
+a, err := goauth.New(goauth.Config{
+    Strategy: goauth.StrategyCookie,
+    Users:    postgres.NewUserStore(db),
+    Sessions: postgres.NewSessionStore(db), // or redis.NewSessionStore(rdb)
+    Roles:    postgres.NewRoleStore(db),
+    RolePermissions: map[string][]string{"viewer": {"reports:read"}},
+})
+```
+
+- **Migrations.** Apply [`store/postgres/migrations`](./store/postgres/migrations) with any migration tool before starting; they are also exported as `postgres.Migrations` (`embed.FS`). Tables are prefixed `goauth_` and resolved through the connection's `search_path`, so they can live in their own schema. `user_id` columns have no foreign key, so deleting a user's sessions, tokens and roles is up to your application.
+- **Cleanup.** Postgres keeps expired rows. Run this periodically (for example daily):
+
+  ```sql
+  DELETE FROM goauth_sessions WHERE expires_at < now();
+  DELETE FROM goauth_refresh_tokens WHERE expires_at < now() - interval '30 days'; -- keep revoked tokens a while for audit
+  ```
+
+- **Redis.** Needs Redis 7 or later, single node or Sentinel (Cluster is not supported). Keys expire on their own at `ExpiresAt`; `redis.WithKeyPrefix` changes the default `goauth:` prefix. With `pgxpool`, wrap the pool with `stdlib.OpenDBFromPool`.
+
+### Running the integration tests
+
+```bash
+docker compose up -d
+(cd store/postgres && GOAUTH_TEST_POSTGRES_DSN='postgres://goauth:goauth@127.0.0.1:55433/goauth_test?sslmode=disable' go test -race ./...)
+(cd store/redis && GOAUTH_TEST_REDIS_ADDR=127.0.0.1:56379 go test -race ./...)
+```
+
+Without those variables the integration tests are skipped. Every adapter runs the same contract suites as the in-memory stores ([`storetest`](./storetest)).
+
 ## Target API (later milestones)
 
-Persistent stores (M4), rate limiting and audit (M5):
+Rate limiting and audit (M5):
 
 ```go
 a, err := goauth.New(goauth.Config{
@@ -94,7 +143,7 @@ a, err := goauth.New(goauth.Config{
         Audience:   "example-api",
     },
     Roles:         postgres.NewRoleStore(db),
-    RateLimiter: redis.NewRateLimiter(rdb),
+    RateLimiter:   redis.NewRateLimiter(rdb),
     Audit:       goauth.NewSlogAuditSink(slog.Default()),
 })
 ```

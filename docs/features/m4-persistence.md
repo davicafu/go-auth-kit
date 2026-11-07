@@ -53,7 +53,7 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - [x] T2 S2 S5: Postgres `UserStore`. Route: inline.
 - [x] T3 S2 S5: Postgres `SessionStore`, `RefreshTokenStore`, `RoleStore`. Route: inline.
 - [x] T4 S2 S5: Redis module, `SessionStore`, `RefreshTokenStore`, expiry. Route: inline.
-- [ ] T5 S1 S3: end-to-end test with the Postgres stores; README (stores, migrations, how to run integration tests). Route: inline.
+- [x] T5 S1 S3: end-to-end test with the Postgres stores; README (stores, migrations, how to run integration tests). Route: inline.
 
 ## Log
 
@@ -69,3 +69,4 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - L10 (2026-11-07) Deviation from C5: Redis Cluster is not supported. Each script touches an entry and its user index, which land in different hash slots (`CROSSSLOT`), and they cannot share a slot because entries are looked up by hash without the user ID. Documented in the package doc.
 - L11 (2026-11-07) The contract suites for sessions and refresh tokens used fixed 2026-01-02 times, which Redis expires against the real clock. They now use `time.Now()` truncated to seconds, and the port docs state that a store may delete an entry once `ExpiresAt` has passed. Memory and Postgres still pass.
 - L12 (2026-11-07) T4: RED (no package) → GREEN. Mutations killed: entry never expires, index expiry shortened, index never expires, revoke overwrites `revoked_at`, duplicate create overwrites, DeleteAllForUser keeps sessions. Survived: times truncated to milliseconds, which the whole-second contract cannot see and the core does not depend on; accepted as equivalent. Checks for the module: golangci-lint 0, gosec 0, govulncheck 0.
+- L13 (2026-11-07) T5: `TestAuthOnPostgres` runs register → login → `RequirePermission` → `/me` → logout over HTTP with every store on Postgres, for both strategies. It passed on the first run: it is a wiring test over code already built test-first, so there was no RED to observe. README: new "Persistent stores" section (installation, migrations, no foreign keys, cleanup SQL, Redis requirements, how to run the integration tests).
