@@ -84,7 +84,7 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
 - [x] T2 S5: client IP resolution, `TrustedProxies`; session/token metadata use it. Route: inline.
 - [x] T3 S2 S3 S4: limits on login, register and refresh, `429`, fail-open. Route: inline.
 - [x] T4 S6 S7 S8 S10: `AuditSink`, slog sink, request ID, events. Route: inline.
-- [ ] T5 S9 S11: leak guard and security test gap pass. Route: inline.
+- [x] T5 S9 S11: leak guard and security test gap pass. Route: inline.
 - [ ] T6 S1: Redis rate limiter in `store/redis`. Route: inline.
 - [ ] T7: README (rate limits, proxies, audit), example, PRODUCT_SPEC open question on defaults. Route: inline.
 
@@ -102,3 +102,4 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
   - `TestDenialIsLogged` now expects the `authz.denied` event through the default slog sink instead of the M3 Warn line (E9).
   - Event and outcome names are exported constants.
   - Mutations killed: known user dropped from `login.failure` (normal and unusable-hash paths, the second after adding a test), JWT `login.success` missing, refresh success missing, wrong refresh reason, no `ratelimit.exceeded`, request ID not sanitized or not capped, slog record at wall-clock time, default sink ignoring `Config.Logger`, custom `RequestID` ignored, wrong `authz.denied` metadata.
+- L8 (2026-11-08) T5: `TestNoSecretsInAuditEventsOrLogs` runs every flow for both strategies, including a failing and a denying limiter, with logs at Debug. It passed on the first run, as a guard over code that leaks nothing should; injected leaks fail it (password in `login.failure`, refresh token in a log line, session ID in `logout`). Gap pass against §12: JWT tampering, `alg: none`, HS256 keyed with the public key, unknown or missing `kid`, wrong `iss`/`aud`, missing `exp`/`sub`, future `nbf`, expired and revoked tokens, CSRF on `Handler` and `Authenticate`, and the dummy-hash comparison for unknown emails were already covered (M1–M2); rate-limit enforcement is new in T3. No other gaps found.
