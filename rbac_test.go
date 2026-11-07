@@ -331,7 +331,8 @@ func TestDenialIsLogged(t *testing.T) {
 	wantStatus(t, e.do(t, "GET", "/admin", nil, e.login(t, goauth.StrategyCookie, "ana@example.com")), http.StatusForbidden)
 
 	out := logs.String()
-	for _, want := range []string{`"level":"WARN"`, `"user_id":"` + id + `"`, `"path":"/admin"`} {
+	// Through the default audit sink, which writes to Config.Logger.
+	for _, want := range []string{`"msg":"goauth.audit"`, `"event":"authz.denied"`, `"user_id":"` + id + `"`, `"path":"/admin"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log %q lacks %s", out, want)
 		}

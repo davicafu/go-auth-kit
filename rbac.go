@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 // RoleStore persists which roles each user holds. What each role is
@@ -173,9 +174,8 @@ func (a *Auth) require(kind string, names []string, all bool, has func(Identity,
 				allowed = !slices.ContainsFunc(names, func(n string) bool { return !matches(n) })
 			}
 			if !allowed {
-				// Until the AuditSink (M5), denials are logged.
-				a.logger.WarnContext(r.Context(), "goauth: access denied", "user_id", id.UserID,
-					"method", r.Method, "path", r.URL.Path, "required_"+kind, names)
+				a.audit(r, EventAuthzDenied, OutcomeDenied, id.UserID, "required_"+kind+"s", strings.Join(names, ","),
+					"method", r.Method, "path", r.URL.Path)
 				writeError(w, http.StatusForbidden, "forbidden")
 				return
 			}

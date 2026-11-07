@@ -128,15 +128,15 @@ func resolveRateLimits(l RateLimits) (RateLimits, error) {
 	return l, nil
 }
 
-// allow checks key against limit and, when the limit is exceeded, writes
+// allow checks the key endpoint:kind:value against limit and, when the limit is exceeded, writes
 // 429 with Retry-After and returns false. A limiter error lets the request
 // through (E4): a cache outage must not become a login outage, and bcrypt
 // still slows guessing.
-func (a *Auth) allow(w http.ResponseWriter, r *http.Request, key string, limit Limit) bool {
+func (a *Auth) allow(w http.ResponseWriter, r *http.Request, endpoint, kind, value string, limit Limit) bool {
 	if limit.Requests < 0 {
 		return true
 	}
-	d, err := a.limiter.Allow(r.Context(), key, limit)
+	d, err := a.limiter.Allow(r.Context(), endpoint+":"+kind+":"+value, limit)
 	if err != nil {
 		a.logger.ErrorContext(r.Context(), "goauth: rate limiter failed, request allowed", "err", err)
 		return true
@@ -145,6 +145,7 @@ func (a *Auth) allow(w http.ResponseWriter, r *http.Request, key string, limit L
 		return true
 	}
 	secs := int64(math.Ceil(d.RetryAfter.Seconds()))
+	a.audit(r, EventRateLimitExceeded, OutcomeDenied, "", "endpoint", endpoint, "key", kind)
 	w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
 	writeError(w, http.StatusTooManyRequests, "rate_limited")
 	return false

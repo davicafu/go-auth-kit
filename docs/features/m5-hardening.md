@@ -83,7 +83,7 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
 - [x] T1 S1: `RateLimiter` port, contract suite, memory limiter. Route: inline.
 - [x] T2 S5: client IP resolution, `TrustedProxies`; session/token metadata use it. Route: inline.
 - [x] T3 S2 S3 S4: limits on login, register and refresh, `429`, fail-open. Route: inline.
-- [ ] T4 S6 S7 S8 S10: `AuditSink`, slog sink, request ID, events. Route: inline.
+- [x] T4 S6 S7 S8 S10: `AuditSink`, slog sink, request ID, events. Route: inline.
 - [ ] T5 S9 S11: leak guard and security test gap pass. Route: inline.
 - [ ] T6 S1: Redis rate limiter in `store/redis`. Route: inline.
 - [ ] T7: README (rate limits, proxies, audit), example, PRODUCT_SPEC open question on defaults. Route: inline.
@@ -96,3 +96,9 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
 - L4 (2026-11-08) T1: RED (`undefined: goauth.RateLimiter`) → GREEN. `goauth.NewMemoryRateLimiter` lives in the core because it is the default and `store/memory` imports the core. Mutations killed: no sweep of expired windows, off-by-one on the limit, window never resets, count not stored, no lock (with `-race`).
 - L5 (2026-11-08) T2: RED (`TrustedProxies undefined`) → GREEN. `TrustedProxies` also accepts bare addresses; IPv4-mapped IPv6 peers are recorded as IPv4. Session and refresh-token metadata now use the resolved IP. Mutations killed: any peer trusted, trusted hops not skipped, malformed entries skipped, left-to-right walk, peer not unmapped and a bare address trusting everything (the last two after adding a case each).
 - L6 (2026-11-08) T3: RED (`undefined: goauth.RateLimits`) → GREEN. `RateLimits{LoginPerIP, LoginPerEmail, RegisterPerIP, RefreshPerIP}` with exported defaults. The email key is the SHA-256 of the normalized email, so a shared limiter stores no addresses; malformed emails are limited by IP only, since they cannot log in. The default memory limiter uses `Config.Now`. `TestHandler_RegisterValidation` registers more than 3 accounts, so it turns the register limit off. Mutations killed: each limit removed, email key in clear or not normalized, fail-closed, `Retry-After` truncated, `-1` ignored, no defaults, a default changed, default limiter on the real clock, window not validated. The `ratelimit.exceeded` event comes with T4.
+- L7 (2026-11-08) T4: RED (`undefined: goauth.AuditEvent`) → GREEN.
+  - `Login` now wraps an internal `login` that also returns the account a credential failure was about, so `login.failure` names it without changing the public API.
+  - `logout` reads the session or token first, best effort, to know its user; it is emitted only when a credential was sent. A refresh for a deleted user fails with reason `invalid`.
+  - `TestDenialIsLogged` now expects the `authz.denied` event through the default slog sink instead of the M3 Warn line (E9).
+  - Event and outcome names are exported constants.
+  - Mutations killed: known user dropped from `login.failure` (normal and unusable-hash paths, the second after adding a test), JWT `login.success` missing, refresh success missing, wrong refresh reason, no `ratelimit.exceeded`, request ID not sanitized or not capped, slog record at wall-clock time, default sink ignoring `Config.Logger`, custom `RequestID` ignored, wrong `authz.denied` metadata.

@@ -71,7 +71,7 @@ type tokenResponse struct {
 }
 
 func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "register:ip:"+a.clientIP(r), a.limits.RegisterPerIP) {
+	if !a.allow(w, r, "register", "ip", a.clientIP(r), a.limits.RegisterPerIP) {
 		return
 	}
 	var req credentialsRequest
@@ -79,26 +79,34 @@ func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := a.Register(r.Context(), req.Email, req.Password)
-	switch {
-	case err == nil:
+	if err == nil {
+		a.audit(r, EventRegister, OutcomeSuccess, id.UserID)
 		writeJSON(w, http.StatusCreated, identityResponse{UserID: id.UserID, Email: id.Email})
+		return
+	}
+	var status int
+	var code, reason string
+	switch {
 	case errors.Is(err, ErrInvalidEmail):
-		writeError(w, http.StatusBadRequest, "invalid_email")
+		status, code, reason = http.StatusBadRequest, "invalid_email", "invalid_email"
 	case errors.Is(err, ErrPasswordTooShort):
-		writeError(w, http.StatusBadRequest, "password_too_short")
+		status, code, reason = http.StatusBadRequest, "password_too_short", "weak_password"
 	case errors.Is(err, ErrPasswordTooLong):
-		writeError(w, http.StatusBadRequest, "password_too_long")
+		status, code, reason = http.StatusBadRequest, "password_too_long", "weak_password"
 	case errors.Is(err, ErrPasswordRejected):
-		writeError(w, http.StatusBadRequest, "password_rejected")
+		status, code, reason = http.StatusBadRequest, "password_rejected", "weak_password"
 	case errors.Is(err, ErrEmailTaken):
-		writeError(w, http.StatusConflict, "email_taken")
+		status, code, reason = http.StatusConflict, "email_taken", "email_taken"
 	default:
 		a.internalError(w, r, "register", err)
+		return
 	}
+	a.audit(r, EventRegister, OutcomeFailure, "", "reason", reason)
+	writeError(w, status, code)
 }
 
 func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "login:ip:"+a.clientIP(r), a.limits.LoginPerIP) {
+	if !a.allow(w, r, "login", "ip", a.clientIP(r), a.limits.LoginPerIP) {
 		return
 	}
 	var req credentialsRequest
@@ -108,11 +116,12 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// The email is hashed so a shared limiter (Redis) holds no addresses.
 	// Malformed emails cannot log in, so they are limited by IP only.
 	if email, err := normalizeEmail(req.Email); err == nil &&
-		!a.allow(w, r, "login:email:"+hashToken(email), a.limits.LoginPerEmail) {
+		!a.allow(w, r, "login", "email", hashToken(email), a.limits.LoginPerEmail) {
 		return
 	}
-	id, err := a.Login(r.Context(), req.Email, req.Password)
+	id, knownUserID, err := a.login(r.Context(), req.Email, req.Password)
 	if errors.Is(err, ErrInvalidCredentials) {
+		a.audit(r, EventLoginFailure, OutcomeFailure, knownUserID)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
@@ -146,6 +155,7 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	http.SetCookie(w, a.sessionCookie(raw, now.Add(a.cookie.TTL), int(a.cookie.TTL/time.Second)))
+	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "cookie")
 	writeJSON(w, http.StatusOK, identityResponse{UserID: id.UserID, Email: id.Email})
 }
 
@@ -169,6 +179,7 @@ func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
 		a.internalError(w, r, "create refresh token", err)
 		return
 	}
+	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt")
 	a.writeAccessToken(w, r, id, now, raw)
 }
 
@@ -194,19 +205,25 @@ func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.RefreshToken != "" {
-			if err := a.tokens.Revoke(ctx, hashToken(req.RefreshToken), a.now()); err != nil {
+			hash := hashToken(req.RefreshToken)
+			t, _ := a.tokens.Get(ctx, hash) // best effort, for the audit user ID
+			if err := a.tokens.Revoke(ctx, hash, a.now()); err != nil {
 				a.internalError(w, r, "revoke refresh token", err)
 				return
 			}
+			a.audit(r, EventLogout, OutcomeSuccess, t.UserID, "scope", "current")
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if c, err := r.Cookie(a.cookie.Name); err == nil && c.Value != "" {
-		if err := a.sessions.Delete(ctx, hashToken(c.Value)); err != nil {
+		hash := hashToken(c.Value)
+		sess, _ := a.sessions.Get(ctx, hash) // best effort, for the audit user ID
+		if err := a.sessions.Delete(ctx, hash); err != nil {
 			a.internalError(w, r, "delete session", err)
 			return
 		}
+		a.audit(r, EventLogout, OutcomeSuccess, sess.UserID, "scope", "current")
 	}
 	http.SetCookie(w, a.sessionCookie("", time.Unix(0, 0), -1))
 	w.WriteHeader(http.StatusNoContent)
@@ -220,6 +237,7 @@ func (a *Auth) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
 			a.internalError(w, r, "revoke refresh tokens", err)
 			return
 		}
+		a.audit(r, EventLogout, OutcomeSuccess, id.UserID, "scope", "all")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -227,6 +245,7 @@ func (a *Auth) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "delete sessions", err)
 		return
 	}
+	a.audit(r, EventLogout, OutcomeSuccess, id.UserID, "scope", "all")
 	http.SetCookie(w, a.sessionCookie("", time.Unix(0, 0), -1))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -245,21 +264,25 @@ func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 // handleRefresh exchanges a refresh token for a new access token. The
 // refresh token is not rotated (D7).
 func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "refresh:ip:"+a.clientIP(r), a.limits.RefreshPerIP) {
+	if !a.allow(w, r, "refresh", "ip", a.clientIP(r), a.limits.RefreshPerIP) {
 		return
 	}
 	var req refreshRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.RefreshToken == "" {
+	reject := func(userID, reason string) {
+		a.audit(r, EventTokenRefresh, OutcomeFailure, userID, "reason", reason)
 		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+	}
+	if req.RefreshToken == "" {
+		reject("", "invalid")
 		return
 	}
 	ctx := r.Context()
 	t, err := a.tokens.Get(ctx, hashToken(req.RefreshToken))
 	if errors.Is(err, ErrTokenNotFound) {
-		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+		reject("", "invalid")
 		return
 	}
 	if err != nil {
@@ -267,13 +290,21 @@ func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	if t.Revoked() || !now.Before(t.ExpiresAt) {
-		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+	switch {
+	case t.Revoked():
+		reject(t.UserID, "revoked")
+		return
+	case !now.Before(t.ExpiresAt):
+		reject(t.UserID, "expired")
 		return
 	}
 	u, err := a.users.GetByID(ctx, t.UserID)
-	if errors.Is(err, ErrUserNotFound) || (err == nil && u.Disabled()) {
-		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+	if errors.Is(err, ErrUserNotFound) {
+		reject(t.UserID, "invalid")
+		return
+	}
+	if err == nil && u.Disabled() {
+		reject(t.UserID, "disabled")
 		return
 	}
 	if err != nil {
@@ -285,6 +316,7 @@ func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "load roles", err)
 		return
 	}
+	a.audit(r, EventTokenRefresh, OutcomeSuccess, u.ID)
 	a.writeAccessToken(w, r, Identity{UserID: u.ID, Email: u.Email, Roles: roles}, now, "")
 }
 

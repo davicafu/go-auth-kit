@@ -66,6 +66,11 @@ type Config struct {
 	// TrustedOrigins are extra origins ("https://app.example.com") allowed
 	// to send cross-origin state-changing requests under StrategyCookie.
 	TrustedOrigins []string
+	// Audit receives security events. Nil means NewSlogAuditSink(Logger).
+	Audit AuditSink
+	// RequestID returns the request ID recorded in audit events. Nil reads
+	// the X-Request-ID header, keeping up to 128 printable ASCII bytes.
+	RequestID func(*http.Request) string
 	// Logger receives internal errors (never secrets). Nil means slog.Default().
 	Logger *slog.Logger
 	// Now returns the current time. Nil means time.Now in UTC. Useful in tests.
@@ -105,9 +110,11 @@ type Auth struct {
 	// rolePerms is a copy of Config.RolePermissions as sets.
 	rolePerms map[string]map[string]struct{}
 
-	proxies trustedProxies
-	limiter RateLimiter
-	limits  RateLimits
+	proxies   trustedProxies
+	auditSink AuditSink
+	requestID func(*http.Request) string
+	limiter   RateLimiter
+	limits    RateLimits
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -166,6 +173,13 @@ func New(cfg Config) (*Auth, error) {
 	}
 	if a.logger == nil {
 		a.logger = slog.Default()
+	}
+	a.auditSink, a.requestID = cfg.Audit, cfg.RequestID
+	if a.auditSink == nil {
+		a.auditSink = NewSlogAuditSink(a.logger)
+	}
+	if a.requestID == nil {
+		a.requestID = headerRequestID
 	}
 	proxies, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -268,20 +282,27 @@ func (a *Auth) Register(ctx context.Context, email, password string) (Identity, 
 // When the stored hash uses outdated parameters it is replaced
 // transparently; a failure to store the new hash does not fail the login.
 func (a *Auth) Login(ctx context.Context, email, password string) (Identity, error) {
+	id, _, err := a.login(ctx, email, password)
+	return id, err
+}
+
+// login is Login that also returns the ID of the account a credential
+// failure was about, when it exists, for the audit log.
+func (a *Auth) login(ctx context.Context, email, password string) (Identity, string, error) {
 	password = normalizePassword(password)
 	email, err := normalizeEmail(email)
 	if err != nil {
 		a.compareDummy(ctx, password)
-		return Identity{}, ErrInvalidCredentials
+		return Identity{}, "", ErrInvalidCredentials
 	}
 
 	u, err := a.users.GetByEmail(ctx, email)
 	if errors.Is(err, ErrUserNotFound) {
 		a.compareDummy(ctx, password)
-		return Identity{}, ErrInvalidCredentials
+		return Identity{}, "", ErrInvalidCredentials
 	}
 	if err != nil {
-		return Identity{}, fmt.Errorf("goauth: load user: %w", err)
+		return Identity{}, "", fmt.Errorf("goauth: load user: %w", err)
 	}
 
 	ok, err := a.hasher.Verify(ctx, u.PasswordHash, password)
@@ -291,10 +312,10 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// for a comparison so the timing does not either.
 		a.logger.WarnContext(ctx, "goauth: unusable password hash", "user_id", u.ID, "err", err)
 		a.compareDummy(ctx, password)
-		return Identity{}, ErrInvalidCredentials
+		return Identity{}, u.ID, ErrInvalidCredentials
 	}
 	if !ok || u.Disabled() {
-		return Identity{}, ErrInvalidCredentials
+		return Identity{}, u.ID, ErrInvalidCredentials
 	}
 
 	if a.hasher.NeedsRehash(u.PasswordHash) {
@@ -305,7 +326,7 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// verified here, so a concurrent password change is never overwritten.
 		a.rehash(ctx, u, password)
 	}
-	return Identity{UserID: u.ID, Email: u.Email}, nil
+	return Identity{UserID: u.ID, Email: u.Email}, u.ID, nil
 }
 
 func (a *Auth) rehash(ctx context.Context, u User, password string) {
