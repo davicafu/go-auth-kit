@@ -139,10 +139,18 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity)
 }
 
 func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
+	// Roles are signed into the access token, so they are loaded here and
+	// not in Login: cookie sessions load them per request instead.
+	roles, err := a.userRoles(r.Context(), id.UserID)
+	if err != nil {
+		a.internalError(w, r, "load roles", err)
+		return
+	}
+	id.Roles = roles
 	raw := newOpaqueToken()
 	now := a.now()
 	ua, ip := clientMetadata(r)
-	err := a.tokens.Create(r.Context(), RefreshToken{
+	err = a.tokens.Create(r.Context(), RefreshToken{
 		IDHash: hashToken(raw), UserID: id.UserID, CreatedAt: now,
 		ExpiresAt: now.Add(a.jwt.refreshTTL), UserAgent: ua, IP: ip,
 	})

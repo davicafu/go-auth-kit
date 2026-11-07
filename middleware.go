@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -11,8 +12,15 @@ var errUnauthenticated = errors.New("goauth: unauthenticated")
 
 type identityKey struct{}
 
-// FromContext returns the identity that Authenticate stored in ctx.
+// FromContext returns the identity that Authenticate stored in ctx. The
+// Roles slice is a copy, so changing it does not change later role checks.
 func FromContext(ctx context.Context) (Identity, bool) {
+	id, ok := identityFrom(ctx)
+	id.Roles = slices.Clone(id.Roles)
+	return id, ok
+}
+
+func identityFrom(ctx context.Context) (Identity, bool) {
 	id, ok := ctx.Value(identityKey{}).(Identity)
 	return id, ok
 }

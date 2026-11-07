@@ -72,3 +72,15 @@ Decisions (approved 2026-11-07: "si por ahora me vale"):
 - L8 (2026-11-07) Mutations, each failing its named test: all-of as any-of (roles and permissions), missing identity fails open, roles not signed into the JWT, refresh ignores roles, cookie ignores roles, assigning an undeclared role, no panic on an unknown permission.
 - L9 (2026-11-07) T5: RED (`/me` without roles) → GREEN. `/me` returns `roles` and `permissions` as sorted lists, empty rather than null. `/register` keeps its shape. README quickstart and `Example` show `Roles`, `RolePermissions` and `RequirePermission`; PRODUCT_SPEC.md records D15 and drops the open question.
 - L10 (2026-11-07) Checks: `go test -race ./...` green; golangci-lint 0 issues; gosec 0 (2 existing `#nosec`); govulncheck 0 affecting.
+- L11 (2026-11-07) `/code-review high 5cd5021..HEAD`: 9 findings, verified against the code.
+  - Fixed, each with a RED test observed first where behaviour changed:
+    - #1: `Require*` checked the caller's variadic slice, so reusing it after wiring bypassed the typo check. Arguments are now copied before validation.
+    - #3: the `RolePermissions` godoc said `Require*` denies with RBAC off; it panics (B6).
+    - #4: `Login` no longer loads roles. Only JWT login does, because it signs them, so a role-store outage no longer blocks cookie logins. Role checks still fail closed.
+    - #6: `FromContext` returns a copy of `Roles`, so a handler cannot grant itself a role for later checks in the same request.
+  - Refactored, covered by existing tests: #8, role and permission deduplication with sort + compact; #9, one `require` helper for the four constructors.
+  - Not changed:
+    - #2: `Identity` stops being comparable; accepted pre-v1 (L7).
+    - #5: one role-store read per cookie request; deliberate (B4).
+    - #7: race between `AssignRole` and deleting a user; goauth has no user deletion, and referential integrity belongs to the store adapter (M4).
+  - Mutations after the fixes, each failing its test: all-of ignored, each all-of constructor as any-of, no argument copy (roles and permissions), no copy in `FromContext`, missing identity fails open, JWT login drops roles. Checks: `go test -race ./...` green, golangci-lint 0, gosec 0, govulncheck 0.

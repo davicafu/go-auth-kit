@@ -375,3 +375,54 @@ func TestMeListsRolesAndPermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestRequireCopiesItsArguments(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie)
+	roles := []string{"admin"}
+	e.protect("/admin", e.auth.RequireRole(roles...))
+	perms := []string{"users:manage"}
+	e.protect("/manage", e.auth.RequirePermission(perms...))
+	roles[0], perms[0] = "viewer", "reports:read" // caller reuses its slices
+
+	e.userWithRoles(t, "ana@example.com", "viewer")
+	c := e.login(t, goauth.StrategyCookie, "ana@example.com")
+	wantError(t, e.do(t, "GET", "/admin", nil, c), http.StatusForbidden, "forbidden")
+	wantError(t, e.do(t, "GET", "/manage", nil, c), http.StatusForbidden, "forbidden")
+}
+
+func TestIdentityRolesCannotBeChangedThroughTheContext(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie)
+	e.mux.Handle("/escalate", e.auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := goauth.FromContext(r.Context())
+		id.Roles[0] = "admin"
+		_ = json.NewEncoder(w).Encode(map[string]bool{"manage": e.auth.Can(r.Context(), "users:manage")})
+	})))
+	e.userWithRoles(t, "ana@example.com", "viewer")
+	got := decode(t, e.do(t, "GET", "/escalate", nil, e.login(t, goauth.StrategyCookie, "ana@example.com")))
+	if got["manage"] != false {
+		t.Fatal("changing FromContext roles granted users:manage")
+	}
+}
+
+// failingRoleStore fails every read, as an unavailable database would.
+type failingRoleStore struct{ *memory.RoleStore }
+
+func (failingRoleStore) Roles(context.Context, string) ([]string, error) {
+	return nil, errors.New("role store down")
+}
+
+func TestCookieLoginDoesNotNeedTheRoleStore(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie, func(c *goauth.Config) { c.Roles = failingRoleStore{memory.NewRoleStore()} })
+	e.register(t, "ana@example.com")
+	w := e.do(t, "POST", "/auth/login", map[string]string{"email": "ana@example.com", "password": testPassword})
+	wantStatus(t, w, http.StatusOK)
+	// Role checks still fail closed.
+	wantError(t, e.do(t, "GET", "/auth/me", nil, withCookie(sessionCookie(t, w))), http.StatusInternalServerError, "internal_error")
+}
+
+func TestJWTLoginFailsClosedWithoutTheRoleStore(t *testing.T) {
+	e := newEnv(t, goauth.StrategyJWT, func(c *goauth.Config) { c.Roles = failingRoleStore{memory.NewRoleStore()} })
+	e.register(t, "ana@example.com")
+	w := e.do(t, "POST", "/auth/login", map[string]string{"email": "ana@example.com", "password": testPassword})
+	wantError(t, w, http.StatusInternalServerError, "internal_error")
+}

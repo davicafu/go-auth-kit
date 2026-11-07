@@ -44,7 +44,8 @@ type Config struct {
 	// RolePermissions maps each role to the permissions it grants, for
 	// example {"admin": {"reports:read", "users:manage"}}. It lives in code
 	// so that changing what a role can do goes through code review. Nil
-	// turns RBAC off: no role can be assigned and every Require* denies.
+	// turns RBAC off: no role can be assigned, Can always returns false and
+	// every Require* panics when it is built, since no role is declared.
 	RolePermissions map[string][]string
 	// Cookie configures StrategyCookie.
 	Cookie CookieConfig
@@ -276,11 +277,7 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// verified here, so a concurrent password change is never overwritten.
 		a.rehash(ctx, u, password)
 	}
-	roles, err := a.userRoles(ctx, u.ID)
-	if err != nil {
-		return Identity{}, err
-	}
-	return Identity{UserID: u.ID, Email: u.Email, Roles: roles}, nil
+	return Identity{UserID: u.ID, Email: u.Email}, nil
 }
 
 func (a *Auth) rehash(ctx context.Context, u User, password string) {

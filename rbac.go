@@ -85,22 +85,23 @@ func (a *Auth) userRoles(ctx context.Context, userID string) ([]string, error) {
 }
 
 // declaredRoles drops roles that Config.RolePermissions no longer declares,
-// so a stale stored assignment or token claim grants nothing.
+// so a stale stored assignment or token claim grants nothing. The result is
+// sorted and has no duplicates.
 func (a *Auth) declaredRoles(roles []string) []string {
 	out := make([]string, 0, len(roles))
 	for _, r := range roles {
-		if _, ok := a.rolePerms[r]; ok && !slices.Contains(out, r) {
+		if _, ok := a.rolePerms[r]; ok {
 			out = append(out, r)
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // Can reports whether the identity in ctx (see Authenticate) holds a role
 // that grants permission. Without an identity it returns false.
 func (a *Auth) Can(ctx context.Context, permission string) bool {
-	id, ok := FromContext(ctx)
+	id, ok := identityFrom(ctx)
 	return ok && a.grants(id.Roles, permission)
 }
 
@@ -113,6 +114,10 @@ func (a *Auth) grants(roles []string, permission string) bool {
 	return false
 }
 
+func hasRole(id Identity, role string) bool { return slices.Contains(id.Roles, role) }
+
+func (a *Auth) hasPermission(id Identity, perm string) bool { return a.grants(id.Roles, perm) }
+
 // RequireRole returns middleware that lets a request through only if the
 // user holds at least one of the roles. Mount it inside Authenticate: a
 // request without an identity gets 401, and a denied one gets 403.
@@ -120,18 +125,16 @@ func (a *Auth) grants(roles []string, permission string) bool {
 // It panics if roles is empty or names a role not in
 // Config.RolePermissions, because a typo would otherwise deny everyone.
 func (a *Auth) RequireRole(roles ...string) func(http.Handler) http.Handler {
+	roles = slices.Clone(roles)
 	a.mustDeclareRoles("RequireRole", roles)
-	return a.require("role", roles, func(id Identity) bool {
-		return slices.ContainsFunc(roles, func(r string) bool { return slices.Contains(id.Roles, r) })
-	})
+	return a.require("role", roles, false, hasRole)
 }
 
 // RequireAllRoles is RequireRole, but the user must hold every role.
 func (a *Auth) RequireAllRoles(roles ...string) func(http.Handler) http.Handler {
+	roles = slices.Clone(roles)
 	a.mustDeclareRoles("RequireAllRoles", roles)
-	return a.require("role", roles, func(id Identity) bool {
-		return !slices.ContainsFunc(roles, func(r string) bool { return !slices.Contains(id.Roles, r) })
-	})
+	return a.require("role", roles, true, hasRole)
 }
 
 // RequirePermission returns middleware that lets a request through only if
@@ -142,30 +145,34 @@ func (a *Auth) RequireAllRoles(roles ...string) func(http.Handler) http.Handler 
 // It panics if perms is empty or names a permission no role grants,
 // because a typo would otherwise deny everyone.
 func (a *Auth) RequirePermission(perms ...string) func(http.Handler) http.Handler {
+	perms = slices.Clone(perms)
 	a.mustDeclarePermissions("RequirePermission", perms)
-	return a.require("permission", perms, func(id Identity) bool {
-		return slices.ContainsFunc(perms, func(p string) bool { return a.grants(id.Roles, p) })
-	})
+	return a.require("permission", perms, false, a.hasPermission)
 }
 
 // RequireAllPermissions is RequirePermission, but the user must have every permission.
 func (a *Auth) RequireAllPermissions(perms ...string) func(http.Handler) http.Handler {
+	perms = slices.Clone(perms)
 	a.mustDeclarePermissions("RequireAllPermissions", perms)
-	return a.require("permission", perms, func(id Identity) bool {
-		return !slices.ContainsFunc(perms, func(p string) bool { return !a.grants(id.Roles, p) })
-	})
+	return a.require("permission", perms, true, a.hasPermission)
 }
 
-func (a *Auth) require(kind string, names []string, allowed func(Identity) bool) func(http.Handler) http.Handler {
-	names = slices.Clone(names)
+// require builds the middleware. names must be owned by the caller (a
+// copy), so later changes to the caller's slice cannot change the check.
+func (a *Auth) require(kind string, names []string, all bool, has func(Identity, string) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id, ok := FromContext(r.Context())
+			id, ok := identityFrom(r.Context())
 			if !ok {
 				writeError(w, http.StatusUnauthorized, "unauthenticated")
 				return
 			}
-			if !allowed(id) {
+			matches := func(name string) bool { return has(id, name) }
+			allowed := slices.ContainsFunc(names, matches)
+			if all {
+				allowed = !slices.ContainsFunc(names, func(n string) bool { return !matches(n) })
+			}
+			if !allowed {
 				// Until the AuditSink (M5), denials are logged.
 				a.logger.WarnContext(r.Context(), "goauth: access denied", "user_id", id.UserID,
 					"method", r.Method, "path", r.URL.Path, "required_"+kind, names)
@@ -211,11 +218,9 @@ func (a *Auth) permissions(roles []string) []string {
 	out := []string{}
 	for _, r := range roles {
 		for p := range a.rolePerms[r] {
-			if !slices.Contains(out, p) {
-				out = append(out, p)
-			}
+			out = append(out, p)
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
