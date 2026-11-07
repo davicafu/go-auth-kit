@@ -16,6 +16,15 @@ import (
 	"github.com/davicafu/goauth/store/memory"
 )
 
+// testRolePermissions is the role → permissions map of the test envs.
+func testRolePermissions() map[string][]string {
+	return map[string][]string{
+		"admin":  {"reports:read", "reports:write", "users:manage"},
+		"editor": {"reports:read", "reports:write"},
+		"viewer": {"reports:read"},
+	}
+}
+
 const (
 	testPassword = "correct horse"
 	testIssuer   = "https://auth.example.com"
@@ -68,6 +77,7 @@ type env struct {
 	users    *memory.UserStore
 	sessions *memory.SessionStore
 	tokens   *memory.RefreshTokenStore
+	roles    *memory.RoleStore
 	clock    *fakeClock
 	mux      *http.ServeMux
 }
@@ -88,15 +98,18 @@ func newEnv(t *testing.T, strategy goauth.Strategy, mutate ...func(*goauth.Confi
 		users:    memory.NewUserStore(),
 		sessions: memory.NewSessionStore(),
 		tokens:   memory.NewRefreshTokenStore(),
+		roles:    memory.NewRoleStore(),
 		clock:    newClock(),
 	}
 	cfg := goauth.Config{
-		Strategy:      strategy,
-		Users:         e.users,
-		Sessions:      e.sessions,
-		RefreshTokens: e.tokens,
-		Password:      goauth.PasswordConfig{BcryptCost: testCost},
-		Now:           e.clock.Now,
+		Strategy:        strategy,
+		Users:           e.users,
+		Sessions:        e.sessions,
+		RefreshTokens:   e.tokens,
+		Roles:           e.roles,
+		RolePermissions: testRolePermissions(),
+		Password:        goauth.PasswordConfig{BcryptCost: testCost},
+		Now:             e.clock.Now,
 	}
 	if strategy == goauth.StrategyJWT {
 		cfg.Sessions = nil

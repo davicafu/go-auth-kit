@@ -49,6 +49,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D12 | Passwords are normalized with Unicode NFKC before validation and hashing | Same visible password gives the same bytes across systems; must be decided before any hash is stored, since changing it later invalidates them. Adds `golang.org/x/text` |
 | D13 | JWT access tokens are signed with RS256; every key has a `kid` and the public keys are published as a JWKS | Any app, in any language, can verify tokens with a standard JWT library and the public key, without holding a secret that could also mint tokens. RS256 over EdDSA for the widest library and gateway support; EdDSA can be added later without breaking changes. No HS256 |
 | D14 | Post-v1: a standalone HTTP server (`cmd/goauth-server`, own module) built on the library | Lets non-Go apps use goauth over HTTP. The library stays the product for Go apps; the server only adds configuration, wiring and packaging |
+| D15 | RBAC is hybrid: the role → permissions map is defined in code (`Config.RolePermissions`); user → role assignments live in a `RoleStore` | Changing what a role may do goes through a reviewed PR; assigning a role to a user is a runtime operation. Permission checks need no store read. With JWT, roles are signed into the access token, so a change applies at the next login or refresh |
 
 ## 6. Functional requirements
 
@@ -209,7 +210,7 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 ## 10. Data model (managed mode, indicative)
 
 - `users(id, email, password_hash, created_at, updated_at, disabled_at)`
-- `roles(id, name)`, `permissions(id, name)`, `role_permissions(role_id, permission_id)`, `user_roles(user_id, role_id)`
+- `user_roles(user_id, role)` (role → permissions is defined in code, D15)
 - `oauth_identities(id, user_id, provider, provider_user_id, created_at)`
 - `sessions(id_hash, user_id, created_at, expires_at, last_seen_at, user_agent, ip)`
 - `refresh_tokens(id_hash, user_id, created_at, expires_at, revoked_at, user_agent, ip)`
@@ -248,7 +249,6 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 ## 14. Open questions
 
 - License.
-- RBAC model: roles/permissions defined in code, stored in the database, or both?
 - Who sends the reset email: `Mailer` interface only, or a reference SMTP implementation?
 - OAuth account linking: auto-link by verified email, or require explicit confirmation?
 - Transport for JWT: `Authorization` header only, or also an optional HttpOnly cookie for browser clients?

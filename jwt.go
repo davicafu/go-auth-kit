@@ -30,7 +30,8 @@ type jwtKeys struct {
 }
 
 type accessClaims struct {
-	Email string `json:"email"`
+	Email string   `json:"email"`
+	Roles []string `json:"roles,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -86,6 +87,7 @@ func newJWTKeys(c JWTConfig) (*jwtKeys, error) {
 func (k *jwtKeys) issue(id Identity, now time.Time) (string, error) {
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, accessClaims{
 		Email: id.Email,
+		Roles: id.Roles,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    k.issuer,
 			Subject:   id.UserID,
@@ -122,7 +124,7 @@ func (k *jwtKeys) verify(raw string, now time.Time) (Identity, error) {
 	if err != nil || claims.Subject == "" {
 		return Identity{}, errInvalidToken
 	}
-	return Identity{UserID: claims.Subject, Email: claims.Email}, nil
+	return Identity{UserID: claims.Subject, Email: claims.Email, Roles: claims.Roles}, nil
 }
 
 type jwk struct {

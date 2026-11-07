@@ -20,8 +20,8 @@ const (
 //
 //	mux.Handle("/auth/", http.StripPrefix("/auth", a.Handler()))
 //
-// Endpoints: POST /register, /login, /logout, /logout-all, GET /me and,
-// with StrategyJWT, POST /refresh. Responses are JSON and never cached.
+// Endpoints: POST /register, /login, /logout, /logout-all, GET /me (identity,
+// roles and permissions) and, with StrategyJWT, POST /refresh. Responses are JSON and never cached.
 func (a *Auth) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", a.handleRegister)
@@ -57,6 +57,13 @@ type identityResponse struct {
 	Email  string `json:"email"`
 }
 
+type meResponse struct {
+	UserID      string   `json:"user_id"`
+	Email       string   `json:"email"`
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"permissions"`
+}
+
 type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
@@ -72,7 +79,7 @@ func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
 	id, err := a.Register(r.Context(), req.Email, req.Password)
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusCreated, identityResponse(id))
+		writeJSON(w, http.StatusCreated, identityResponse{UserID: id.UserID, Email: id.Email})
 	case errors.Is(err, ErrInvalidEmail):
 		writeError(w, http.StatusBadRequest, "invalid_email")
 	case errors.Is(err, ErrPasswordTooShort):
@@ -128,7 +135,7 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	http.SetCookie(w, a.sessionCookie(raw, now.Add(a.cookie.TTL), int(a.cookie.TTL/time.Second)))
-	writeJSON(w, http.StatusOK, identityResponse(id))
+	writeJSON(w, http.StatusOK, identityResponse{UserID: id.UserID, Email: id.Email})
 }
 
 func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -207,7 +214,13 @@ func (a *Auth) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
 
 func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 	id, _ := FromContext(r.Context())
-	writeJSON(w, http.StatusOK, identityResponse(id))
+	roles := id.Roles
+	if roles == nil {
+		roles = []string{}
+	}
+	writeJSON(w, http.StatusOK, meResponse{
+		UserID: id.UserID, Email: id.Email, Roles: roles, Permissions: a.permissions(roles),
+	})
 }
 
 // handleRefresh exchanges a refresh token for a new access token. The
@@ -245,7 +258,12 @@ func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "load user", err)
 		return
 	}
-	a.writeAccessToken(w, r, Identity{UserID: u.ID, Email: u.Email}, now, "")
+	roles, err := a.userRoles(ctx, u.ID)
+	if err != nil {
+		a.internalError(w, r, "load roles", err)
+		return
+	}
+	a.writeAccessToken(w, r, Identity{UserID: u.ID, Email: u.Email, Roles: roles}, now, "")
 }
 
 func (a *Auth) sessionCookie(value string, expires time.Time, maxAge int) *http.Cookie {

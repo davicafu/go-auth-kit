@@ -88,7 +88,7 @@ func TestRegister_ThenLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-	if got != reg {
+	if got.UserID != reg.UserID || got.Email != reg.Email || len(got.Roles) != 0 {
 		t.Fatalf("Login identity = %+v, want %+v", got, reg)
 	}
 }
@@ -188,7 +188,7 @@ func TestLogin_FailuresAreIndistinguishable(t *testing.T) {
 			if err != goauth.ErrInvalidCredentials { //nolint:errorlint // contract requires the unwrapped sentinel
 				t.Fatalf("got %v, want exactly ErrInvalidCredentials", err)
 			}
-			if id != (goauth.Identity{}) {
+			if id.UserID != "" || id.Email != "" || id.Roles != nil {
 				t.Fatalf("got identity %+v on failure", id)
 			}
 		})

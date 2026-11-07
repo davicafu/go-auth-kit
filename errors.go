@@ -34,6 +34,9 @@ var (
 	// concurrent password change is never overwritten.
 	ErrPasswordHashChanged = errors.New("goauth: password hash changed concurrently")
 
+	// ErrUnknownRole reports a role that Config.RolePermissions does not declare.
+	ErrUnknownRole = errors.New("goauth: unknown role")
+
 	// ErrTokenNotFound is returned by SessionStore and RefreshTokenStore
 	// implementations when no session or token matches the hash.
 	ErrTokenNotFound = errors.New("goauth: token not found")

@@ -41,6 +41,11 @@ a, err := goauth.New(goauth.Config{
     Strategy:      goauth.StrategyJWT, // or goauth.StrategyCookie with Sessions
     Users:         memory.NewUserStore(),
     RefreshTokens: memory.NewRefreshTokenStore(),
+    Roles:         memory.NewRoleStore(), // who holds which role
+    RolePermissions: map[string][]string{ // what each role may do; changes go through code review
+        "admin":  {"reports:read", "users:manage"},
+        "viewer": {"reports:read"},
+    },
     JWT: goauth.JWTConfig{
         SigningKey: key, // RS256, >= 2048 bits
         Issuer:     "https://auth.example.com",
@@ -58,8 +63,11 @@ mux.Handle("GET /hello", a.Authenticate(http.HandlerFunc(func(w http.ResponseWri
     id, _ := goauth.FromContext(r.Context())
     fmt.Fprintf(w, "hello %s", id.Email)
 })))
+mux.Handle("GET /reports", a.Authenticate(a.RequirePermission("reports:read")(reportsHandler()))) // 403 without it
 http.ListenAndServe(":8080", mux)
 ```
+
+Roles are assigned in Go, for example from an admin tool: `a.AssignRole(ctx, userID, "viewer")`. With cookies a change applies on the next request; with JWT it applies at the next login or `/refresh`, because roles are signed into the access token. `a.Can(ctx, "reports:read")` checks a permission inside a handler, and `GET /auth/me` lists the user's roles and permissions.
 
 The same code is compiled as [`Example`](./example_test.go). Try it:
 
@@ -73,7 +81,7 @@ curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 
 ## Target API (later milestones)
 
-Persistent stores (M4), RBAC (M3), rate limiting and audit (M5):
+Persistent stores (M4), rate limiting and audit (M5):
 
 ```go
 a, err := goauth.New(goauth.Config{
@@ -85,12 +93,10 @@ a, err := goauth.New(goauth.Config{
         Issuer:     "https://auth.example.com",
         Audience:   "example-api",
     },
+    Roles:         postgres.NewRoleStore(db),
     RateLimiter: redis.NewRateLimiter(rdb),
     Audit:       goauth.NewSlogAuditSink(slog.Default()),
 })
-
-mux.Handle("/admin/", a.Authenticate(a.RequireRole("admin")(adminHandler())))
-mux.Handle("/reports", a.Authenticate(a.RequirePermission("reports:read")(reportsHandler())))
 ```
 
 ### With chi / gin / echo

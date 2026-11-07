@@ -43,4 +43,7 @@ type UserStore interface {
 type Identity struct {
 	UserID string
 	Email  string
+	// Roles are the user's roles declared in Config.RolePermissions.
+	// Register leaves it empty.
+	Roles []string
 }

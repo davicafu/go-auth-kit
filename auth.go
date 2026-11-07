@@ -38,6 +38,14 @@ type Config struct {
 	Sessions SessionStore
 	// RefreshTokens stores refresh tokens. Required for StrategyJWT.
 	RefreshTokens RefreshTokenStore
+	// Roles stores which roles each user holds. Required when
+	// RolePermissions is set, and only then.
+	Roles RoleStore
+	// RolePermissions maps each role to the permissions it grants, for
+	// example {"admin": {"reports:read", "users:manage"}}. It lives in code
+	// so that changing what a role can do goes through code review. Nil
+	// turns RBAC off: no role can be assigned and every Require* denies.
+	RolePermissions map[string][]string
 	// Cookie configures StrategyCookie.
 	Cookie CookieConfig
 	// JWT configures StrategyJWT.
@@ -79,6 +87,10 @@ type Auth struct {
 	dummyHash string
 	now       func() time.Time
 	logger    *slog.Logger
+
+	roles RoleStore
+	// rolePerms is a copy of Config.RolePermissions as sets.
+	rolePerms map[string]map[string]struct{}
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -137,6 +149,9 @@ func New(cfg Config) (*Auth, error) {
 	}
 	if a.logger == nil {
 		a.logger = slog.Default()
+	}
+	if err := a.configureRBAC(cfg); err != nil {
+		return nil, err
 	}
 	if err := a.configureStrategy(cfg); err != nil {
 		return nil, err
@@ -261,7 +276,11 @@ func (a *Auth) Login(ctx context.Context, email, password string) (Identity, err
 		// verified here, so a concurrent password change is never overwritten.
 		a.rehash(ctx, u, password)
 	}
-	return Identity{UserID: u.ID, Email: u.Email}, nil
+	roles, err := a.userRoles(ctx, u.ID)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{UserID: u.ID, Email: u.Email, Roles: roles}, nil
 }
 
 func (a *Auth) rehash(ctx context.Context, u User, password string) {

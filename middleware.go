@@ -58,6 +58,7 @@ func (a *Auth) identify(r *http.Request) (Identity, error) {
 		if err != nil {
 			return Identity{}, errUnauthenticated
 		}
+		id.Roles = a.declaredRoles(id.Roles)
 		return id, nil
 	}
 	return a.identifySession(r)
@@ -109,7 +110,11 @@ func (a *Auth) identifySession(r *http.Request) (Identity, error) {
 			a.logger.WarnContext(ctx, "goauth: touch session", "user_id", u.ID, "err", err)
 		}
 	}
-	return Identity{UserID: u.ID, Email: u.Email}, nil
+	roles, err := a.userRoles(ctx, u.ID)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{UserID: u.ID, Email: u.Email, Roles: roles}, nil
 }
 
 func (a *Auth) dropSession(ctx context.Context, hash string) {

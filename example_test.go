@@ -24,6 +24,11 @@ func Example() {
 		Strategy:      goauth.StrategyJWT, // or goauth.StrategyCookie with Sessions
 		Users:         memory.NewUserStore(),
 		RefreshTokens: memory.NewRefreshTokenStore(),
+		Roles:         memory.NewRoleStore(), // who holds which role
+		RolePermissions: map[string][]string{ // what each role may do; changes go through code review
+			"admin":  {"reports:read", "users:manage"},
+			"viewer": {"reports:read"},
+		},
 		JWT: goauth.JWTConfig{
 			SigningKey: key,
 			Issuer:     "https://auth.example.com",
@@ -41,6 +46,11 @@ func Example() {
 		id, _ := goauth.FromContext(r.Context())
 		_ = json.NewEncoder(w).Encode(map[string]string{"hello": id.Email})
 	})))
+	mux.Handle("GET /reports", a.Authenticate(a.RequirePermission("reports:read")(reportsHandler()))) // 403 without it
 
 	_ = mux // http.ListenAndServe(":8080", mux)
+}
+
+func reportsHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("reports")) })
 }
