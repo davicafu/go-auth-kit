@@ -1,11 +1,14 @@
 package goauth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/davicafu/goauth"
@@ -25,7 +28,7 @@ func withForwardedFor(values ...string) reqOpt {
 // FR-33: the client IP recorded with a session comes from X-Forwarded-For
 // only through trusted proxies, so a client cannot choose its own IP.
 func TestClientIPResolution(t *testing.T) {
-	trusted := []string{"10.0.0.0/8", "2001:db8:ffff::1", "192.168.1.1"}
+	trusted := []string{"10.0.0.0/8", "2001:db8:ffff::1", "192.168.1.1", "::ffff:172.16.0.0/108"}
 	tests := []struct {
 		name    string
 		trusted []string
@@ -46,6 +49,9 @@ func TestClientIPResolution(t *testing.T) {
 		{"bare trusted IPv6 address", trusted, "[2001:db8:ffff::1]:443", []string{"203.0.113.5"}, "203.0.113.5"},
 		{"bare address trusts only itself", trusted, "192.168.1.2:1234", []string{"203.0.113.5"}, "192.168.1.2"},
 		{"IPv4-mapped peer is recorded as IPv4", nil, "[::ffff:192.0.2.1]:1234", nil, "192.0.2.1"},
+		{"entry with a port", trusted, "10.0.0.1:1234", []string{"203.0.113.5:51234"}, "203.0.113.5"},
+		{"bracketed IPv6 entry with a port", trusted, "10.0.0.1:1234", []string{"[2001:db8::5]:443"}, "2001:db8::5"},
+		{"IPv4-mapped trusted prefix", trusted, "172.16.0.1:1234", []string{"203.0.113.5"}, "203.0.113.5"},
 		{"IPv4-mapped trusted peer", trusted, "[::ffff:10.0.0.1]:1234", []string{"203.0.113.5"}, "203.0.113.5"},
 	}
 	for _, tt := range tests {
@@ -74,5 +80,22 @@ func TestNewRejectsInvalidTrustedProxies(t *testing.T) {
 		if _, err := goauth.New(cfg); !errors.Is(err, goauth.ErrInvalidConfig) {
 			t.Fatalf("TrustedProxies %q: got %v, want ErrInvalidConfig", p, err)
 		}
+	}
+}
+
+// Without TrustedProxies, an X-Forwarded-For header means a proxy that is
+// not configured: every client would share its IP and rate limits. It is
+// logged once.
+func TestUntrustedForwardedForIsLoggedOnce(t *testing.T) {
+	var logs bytes.Buffer
+	e := newEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+	for range 2 {
+		e.do(t, "POST", "/auth/login", map[string]string{"email": "a@example.com", "password": "x"},
+			withForwardedFor("203.0.113.5"))
+	}
+	if n := strings.Count(logs.String(), "TrustedProxies"); n != 1 {
+		t.Fatalf("warning logged %d times, want 1: %s", n, logs.String())
 	}
 }

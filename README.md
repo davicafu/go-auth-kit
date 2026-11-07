@@ -188,10 +188,10 @@ On by default. Each limit is a fixed window that starts at the first request for
 
 | `RateLimits` field | Key | Default |
 |---|---|---|
-| `LoginPerIP` | client IP | 14 per minute |
+| `LoginPerIP` | client IP (IPv6 by /64) | 14 per minute |
 | `LoginPerEmail` | email (stored as its SHA-256) | 7 per 15 minutes |
-| `RegisterPerIP` | client IP | 3 per hour |
-| `RefreshPerIP` | client IP | 42 per minute |
+| `RegisterPerIP` | client IP (IPv6 by /64) | 3 per hour |
+| `RefreshPerIP` | client IP (IPv6 by /64) | 42 per minute |
 
 ```go
 goauth.Config{
@@ -206,8 +206,8 @@ goauth.Config{
 ```
 
 - **Several instances:** the default in-memory limiter counts per process, so use `redis.NewRateLimiter`, which also works on Redis Cluster.
-- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. Behind a proxy, list it in `TrustedProxies`, or every client shares the proxy's IP and its limit. `X-Forwarded-For` is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP.
-- **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes. Without it, an attack spread over many IPs would have no limit per account.
+- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted.
+- **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes, and repeat it every 15 minutes for as long as they keep sending requests. Successful logins count too, so 8 logins of one account within 15 minutes are blocked. Without this limit, an attack spread over many IPs would have no limit per account. Raise it, or turn it off with `Requests: -1`, if that trade-off does not suit you.
 - **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
 - Password reset and OAuth limits come with those features (M6).
 

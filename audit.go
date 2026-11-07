@@ -53,8 +53,12 @@ type slogAuditSink struct{ logger *slog.Logger }
 
 // NewSlogAuditSink returns an AuditSink that writes each event as one Info
 // record with the message "goauth.audit", at the event's time. It is the
-// default, on Config.Logger, when Config.Audit is nil.
+// default, on Config.Logger, when Config.Audit is nil. A nil logger means
+// slog.Default().
 func NewSlogAuditSink(logger *slog.Logger) AuditSink {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return slogAuditSink{logger: logger}
 }
 

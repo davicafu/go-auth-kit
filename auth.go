@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -110,11 +111,13 @@ type Auth struct {
 	// rolePerms is a copy of Config.RolePermissions as sets.
 	rolePerms map[string]map[string]struct{}
 
-	proxies   trustedProxies
-	auditSink AuditSink
-	requestID func(*http.Request) string
-	limiter   RateLimiter
-	limits    RateLimits
+	proxies trustedProxies
+	// warnForwardedFor logs once that X-Forwarded-For is being ignored.
+	warnForwardedFor sync.Once
+	auditSink        AuditSink
+	requestID        func(*http.Request) string
+	limiter          RateLimiter
+	limits           RateLimits
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie

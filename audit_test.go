@@ -266,3 +266,27 @@ func TestAudit_LoginFailureWithUnusableHash(t *testing.T) {
 	e.do(t, "POST", "/auth/login", map[string]string{"email": "ext@example.com", "password": testPassword}, client)
 	wantEvents(t, e, sink.take(), want{"login.failure", "failure", "u-nopass", nil})
 }
+
+// A logout that ends nothing (an unknown cookie or token) is not an event.
+func TestAudit_LogoutOfNothingIsNotRecorded(t *testing.T) {
+	for name, strategy := range strategies {
+		t.Run(name, func(t *testing.T) {
+			sink := &recordingSink{}
+			e := newEnv(t, strategy, withAudit(sink))
+			var body any
+			opt := withCookie(&http.Cookie{Name: goauth.DefaultCookieName, Value: "made-up",
+				Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+			if strategy == goauth.StrategyJWT {
+				body = map[string]string{"refresh_token": "made-up"}
+			}
+			wantStatus(t, e.do(t, "POST", "/auth/logout", body, opt), http.StatusNoContent)
+			if got := sink.take(); len(got) != 0 {
+				t.Fatalf("events = %+v, want none", got)
+			}
+		})
+	}
+}
+
+func TestSlogAuditSinkWithNilLoggerUsesDefault(*testing.T) {
+	goauth.NewSlogAuditSink(nil).Record(context.Background(), goauth.AuditEvent{Type: "login.success"})
+}

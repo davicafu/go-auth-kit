@@ -25,6 +25,11 @@ func parseTrustedProxies(entries []string) (trustedProxies, error) {
 			}
 			p = netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen())
 		}
+		// contains unmaps the addresses it checks, so an IPv4-mapped
+		// prefix ("::ffff:10.0.0.0/104") is stored as its IPv4 prefix.
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
 		out = append(out, p.Masked())
 	}
 	return out, nil
@@ -56,12 +61,18 @@ func (a *Auth) clientIP(r *http.Request) string {
 	}
 	peer = peer.Unmap()
 	if !a.proxies.contains(peer) {
+		if len(a.proxies) == 0 && r.Header.Get("X-Forwarded-For") != "" {
+			a.warnForwardedFor.Do(func() {
+				a.logger.WarnContext(r.Context(), "goauth: X-Forwarded-For ignored because TrustedProxies is empty; "+
+					"behind a proxy every client shares its IP and rate limits")
+			})
+		}
 		return peer.String()
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	client := peer
 	for i := len(hops) - 1; i >= 0; i-- {
-		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		addr, err := parseHop(strings.TrimSpace(hops[i]))
 		if err != nil {
 			break
 		}
@@ -71,4 +82,29 @@ func (a *Auth) clientIP(r *http.Request) string {
 		}
 	}
 	return client.String()
+}
+
+// parseHop parses an X-Forwarded-For entry: an address, or an address with
+// a port ("203.0.113.5:51234", "[2001:db8::1]:443"), as some proxies write.
+func parseHop(hop string) (netip.Addr, error) {
+	if addr, err := netip.ParseAddr(hop); err == nil {
+		return addr, nil
+	}
+	ap, err := netip.ParseAddrPort(hop)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return ap.Addr(), nil
+}
+
+// rateLimitIP is the client IP as a rate-limit key. IPv6 clients are
+// grouped by /64, the usual allocation for one site, so rotating
+// addresses inside it does not get a fresh limit.
+func (a *Auth) rateLimitIP(r *http.Request) string {
+	ip := a.clientIP(r)
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() {
+		return ip
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }

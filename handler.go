@@ -71,7 +71,7 @@ type tokenResponse struct {
 }
 
 func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "register", "ip", a.clientIP(r), a.limits.RegisterPerIP) {
+	if !a.allow(w, r, "register", "ip", a.rateLimitIP(r), a.limits.RegisterPerIP) {
 		return
 	}
 	var req credentialsRequest
@@ -106,7 +106,7 @@ func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "login", "ip", a.clientIP(r), a.limits.LoginPerIP) {
+	if !a.allow(w, r, "login", "ip", a.rateLimitIP(r), a.limits.LoginPerIP) {
 		return
 	}
 	var req credentialsRequest
@@ -179,20 +179,24 @@ func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
 		a.internalError(w, r, "create refresh token", err)
 		return
 	}
-	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt")
-	a.writeAccessToken(w, r, id, now, raw)
+	if a.writeAccessToken(w, r, id, now, raw) {
+		a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt")
+	}
 }
 
-func (a *Auth) writeAccessToken(w http.ResponseWriter, r *http.Request, id Identity, now time.Time, refresh string) {
+// writeAccessToken issues and writes an access token, and reports
+// whether it did.
+func (a *Auth) writeAccessToken(w http.ResponseWriter, r *http.Request, id Identity, now time.Time, refresh string) bool {
 	access, err := a.jwt.issue(id, now)
 	if err != nil {
 		a.internalError(w, r, "issue access token", err)
-		return
+		return false
 	}
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: access, TokenType: "Bearer",
 		ExpiresIn: int(a.jwt.accessTTL / time.Second), RefreshToken: refresh,
 	})
+	return true
 }
 
 // handleLogout ends the current session (cookie) or revokes the refresh
@@ -206,24 +210,30 @@ func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RefreshToken != "" {
 			hash := hashToken(req.RefreshToken)
-			t, _ := a.tokens.Get(ctx, hash) // best effort, for the audit user ID
+			// Read first, best effort, so the event names the user; a
+			// token that does not exist ends nothing and is not an event.
+			t, getErr := a.tokens.Get(ctx, hash)
 			if err := a.tokens.Revoke(ctx, hash, a.now()); err != nil {
 				a.internalError(w, r, "revoke refresh token", err)
 				return
 			}
-			a.audit(r, EventLogout, OutcomeSuccess, t.UserID, "scope", "current")
+			if getErr == nil {
+				a.audit(r, EventLogout, OutcomeSuccess, t.UserID, "scope", "current")
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if c, err := r.Cookie(a.cookie.Name); err == nil && c.Value != "" {
 		hash := hashToken(c.Value)
-		sess, _ := a.sessions.Get(ctx, hash) // best effort, for the audit user ID
+		sess, getErr := a.sessions.Get(ctx, hash) // as for tokens above
 		if err := a.sessions.Delete(ctx, hash); err != nil {
 			a.internalError(w, r, "delete session", err)
 			return
 		}
-		a.audit(r, EventLogout, OutcomeSuccess, sess.UserID, "scope", "current")
+		if getErr == nil {
+			a.audit(r, EventLogout, OutcomeSuccess, sess.UserID, "scope", "current")
+		}
 	}
 	http.SetCookie(w, a.sessionCookie("", time.Unix(0, 0), -1))
 	w.WriteHeader(http.StatusNoContent)
@@ -264,7 +274,7 @@ func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 // handleRefresh exchanges a refresh token for a new access token. The
 // refresh token is not rotated (D7).
 func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if !a.allow(w, r, "refresh", "ip", a.clientIP(r), a.limits.RefreshPerIP) {
+	if !a.allow(w, r, "refresh", "ip", a.rateLimitIP(r), a.limits.RefreshPerIP) {
 		return
 	}
 	var req refreshRequest
@@ -316,8 +326,9 @@ func (a *Auth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "load roles", err)
 		return
 	}
-	a.audit(r, EventTokenRefresh, OutcomeSuccess, u.ID)
-	a.writeAccessToken(w, r, Identity{UserID: u.ID, Email: u.Email, Roles: roles}, now, "")
+	if a.writeAccessToken(w, r, Identity{UserID: u.ID, Email: u.Email, Roles: roles}, now, "") {
+		a.audit(r, EventTokenRefresh, OutcomeSuccess, u.ID)
+	}
 }
 
 func (a *Auth) sessionCookie(value string, expires time.Time, maxAge int) *http.Cookie {

@@ -119,9 +119,10 @@ func resolveRateLimits(l RateLimits) (RateLimits, error) {
 		case *f.l == Limit{}:
 			*f.l = f.def
 		case f.l.Requests == -1:
-		case f.l.Requests > 0 && f.l.Window > 0:
+		case f.l.Requests > 0 && f.l.Window >= time.Millisecond:
 		default:
-			return l, fmt.Errorf("%w: RateLimits.%s must be zero, have Requests -1, or positive Requests and Window",
+			// Shared limiters such as Redis count windows in milliseconds.
+			return l, fmt.Errorf("%w: RateLimits.%s must be zero, have Requests -1, or positive Requests and a Window of at least 1ms",
 				ErrInvalidConfig, f.name)
 		}
 	}

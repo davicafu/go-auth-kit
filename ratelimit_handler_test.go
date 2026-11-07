@@ -180,6 +180,7 @@ func TestRateLimit_CustomLimiter(t *testing.T) {
 func TestNewRejectsInvalidRateLimits(t *testing.T) {
 	for _, l := range []goauth.Limit{
 		{Requests: 0, Window: time.Minute}, {Requests: 1}, {Requests: 1, Window: -time.Second}, {Requests: -2},
+		{Requests: 1, Window: 500 * time.Microsecond}, // shared limiters count in milliseconds
 	} {
 		cfg := cookieConfig(memory.NewUserStore(), memory.NewSessionStore())
 		cfg.RateLimits.LoginPerIP = l
@@ -187,4 +188,16 @@ func TestNewRejectsInvalidRateLimits(t *testing.T) {
 			t.Fatalf("limit %+v: got %v, want ErrInvalidConfig", l, err)
 		}
 	}
+}
+
+// Per-IP limits group IPv6 clients by /64, the usual allocation for one
+// site, so rotating addresses within it does not reset the count.
+func TestRateLimit_IPv6GroupedBySlash64(t *testing.T) {
+	e := newEnv(t, goauth.StrategyCookie, withLimits(goauth.RateLimits{
+		LoginPerIP: goauth.Limit{Requests: 2, Window: time.Minute}, LoginPerEmail: limitsOff,
+	}))
+	wantStatus(t, e.tryLogin(t, "a@example.com", "x", withRemoteAddr("[2001:db8::1]:1")), http.StatusUnauthorized)
+	wantStatus(t, e.tryLogin(t, "a@example.com", "x", withRemoteAddr("[2001:db8::2]:1")), http.StatusUnauthorized)
+	wantRateLimited(t, e.tryLogin(t, "a@example.com", "x", withRemoteAddr("[2001:db8::3]:1")), "60")
+	wantStatus(t, e.tryLogin(t, "a@example.com", "x", withRemoteAddr("[2001:db8:0:1::1]:1")), http.StatusUnauthorized)
 }
