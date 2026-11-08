@@ -71,7 +71,7 @@ Decisions (approved 2026-11-08: "su dake" (sic)):
 - [x] T3 S1 S2 S4 S8: password reset flow, limits, events. Route: inline.
 - [x] T4 S5 S6 S8: magic link flow, limits, events. Route: inline.
 - [x] T5 S2: Postgres and Redis `OneTimeTokenStore`, migration `0002`. Route: inline.
-- [ ] T6: README, example, leak guard extension. Route: inline.
+- [x] T6: README, example, leak guard extension. Route: inline.
 
 ## Log
 
@@ -95,3 +95,5 @@ Decisions (approved 2026-11-08: "su dake" (sic)):
   - Postgres: migration `0002_one_time_tokens`, with an index on `(user_id, purpose)`. `Consume` is a single `DELETE ... RETURNING`. The test helper now applies every migration in order, and the reverse for down.
   - Redis: `NewOneTimeTokenStore` (it panics on a Cluster client, like the other stores), a per-user, per-purpose index, and a consume script that leaves a wrong-purpose token in place.
   - Mutations killed: purpose ignored (both adapters), token not deleted, no expiry check (both), index shared across purposes, `DeleteAllForUser` across purposes.
+- L10 (2026-11-08) T6: the leak guard now also runs a reset (weak password first, reuse after use), a magic link (used twice) and a failing mailer, and checks the reset and magic-link tokens, the new password and the rejected weak password. It passed; injected leaks fail it: reset token in an event, magic-link token in a log line, rejected password in a log line (this one only after the weak password was added to the secrets checked). README: new "Password reset and magic links" section, new limits and events, the one-time token stores, migration order and the cleanup statement for `goauth_one_time_tokens`. `Example_emailLinks` shows a `Mailer`, both flows and `Flush` on shutdown.
+- L11 (2026-11-08) Checks: `go test -race ./...` green in all three modules (Postgres and Redis integration included); golangci-lint 0, gosec 0, govulncheck 0 in each.

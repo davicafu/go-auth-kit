@@ -1,11 +1,13 @@
 package goauth_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/davicafu/goauth"
 	"github.com/davicafu/goauth/store/memory"
@@ -53,4 +55,40 @@ func Example() {
 
 func reportsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("reports")) })
+}
+
+// logMailer stands in for the application's email sender: it would render
+// e.Kind's template in the user's language and send it through a provider.
+type logMailer struct{}
+
+func (logMailer) Send(_ context.Context, e goauth.Email) error {
+	log.Printf("send %s email to %s", e.Kind, e.To) // never log e.URL: it carries the token
+	return nil
+}
+
+// Example_emailLinks turns on password reset and magic-link login. Each
+// is enabled by its URL, the application page the emailed link opens;
+// that page POSTs the token to /auth/password/reset or
+// /auth/magic-link/verify.
+func Example_emailLinks() {
+	a, err := goauth.New(goauth.Config{
+		Strategy:      goauth.StrategyCookie,
+		Users:         memory.NewUserStore(),
+		Sessions:      memory.NewSessionStore(),
+		Mailer:        logMailer{},
+		OneTimeTokens: memory.NewOneTimeTokenStore(),
+		PasswordReset: goauth.EmailLinkConfig{URL: "https://app.example.com/reset"},   // 30 min by default
+		MagicLink:     goauth.EmailLinkConfig{URL: "https://app.example.com/sign-in"}, // 15 min by default
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := &http.Server{Addr: ":8080", Handler: http.StripPrefix("/auth", a.Handler()), ReadHeaderTimeout: 5 * time.Second}
+	_ = srv // go srv.ListenAndServe()
+
+	// On shutdown, stop the server first, then let pending emails finish.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	_ = a.Flush(ctx)
 }

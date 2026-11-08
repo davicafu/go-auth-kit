@@ -15,7 +15,8 @@
   - JWT access tokens + revocable refresh tokens
 - **RBAC**: roles and permissions with middleware checks (`RequireRole`, `RequirePermission`)
 - **OAuth login**: GitHub and Google
-- **Password reset** flow with single-use, expiring tokens
+- **Password reset** and **magic-link login**, opt-in, with single-use, expiring tokens
+- **Passkeys** (WebAuthn), opt-in, in their own module (planned, M8)
 - **Rate limiting** on auth endpoints (in-memory or Redis)
 - **Audit logs** for security-relevant events via a pluggable `AuditSink` (default: `log/slog`)
 - **Two user-management modes**
@@ -84,8 +85,8 @@ curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 Postgres and Redis adapters live in their own modules, so the core never pulls in a database driver:
 
 ```bash
-go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles
-go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens
+go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens
+go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens, one-time tokens, rate limiter
 ```
 
 ```go
@@ -110,11 +111,12 @@ a, err := goauth.New(goauth.Config{
 })
 ```
 
-- **Migrations.** Apply [`store/postgres/migrations`](./store/postgres/migrations) with any migration tool before starting; they are also exported as `postgres.Migrations` (`embed.FS`). Tables are prefixed `goauth_` and resolved through the connection's `search_path`, so they can live in their own schema. `user_id` columns have no foreign key, so deleting a user's sessions, tokens and roles is up to your application. With `pgxpool`, wrap the pool with `stdlib.OpenDBFromPool`.
+- **Migrations.** Apply [`store/postgres/migrations`](./store/postgres/migrations) in order (`0001`, `0002`, ...) with any migration tool before starting; they are also exported as `postgres.Migrations` (`embed.FS`). Tables are prefixed `goauth_` and resolved through the connection's `search_path`, so they can live in their own schema. `user_id` columns have no foreign key, so deleting a user's sessions, tokens and roles is up to your application. With `pgxpool`, wrap the pool with `stdlib.OpenDBFromPool`.
 - **Cleanup.** Postgres keeps expired rows. Run this periodically (for example daily):
 
   ```sql
   DELETE FROM goauth_sessions WHERE expires_at < now();
+  DELETE FROM goauth_one_time_tokens WHERE expires_at < now();
   DELETE FROM goauth_refresh_tokens WHERE expires_at < now() - interval '30 days'; -- keep revoked tokens a while for audit
   ```
 
@@ -129,6 +131,37 @@ docker compose up -d
 ```
 
 Without those variables the integration tests are skipped. Every adapter runs the same contract suites as the in-memory stores ([`storetest`](./storetest)).
+
+## Password reset and magic links
+
+Both are off until configured, and have no endpoints while off. Each one emails a single-use link through a `Mailer` your application implements, so you own the templates, language and email provider:
+
+```go
+type Mailer interface {
+    Send(ctx context.Context, e goauth.Email) error // e.Kind, e.To, e.URL, e.ExpiresAt
+}
+
+goauth.Config{
+    // ...
+    Mailer:        myMailer,
+    OneTimeTokens: postgres.NewOneTimeTokenStore(db), // or redis / memory
+    PasswordReset: goauth.EmailLinkConfig{URL: "https://app.example.com/reset"},   // TTL 30 min by default
+    MagicLink:     goauth.EmailLinkConfig{URL: "https://app.example.com/sign-in"}, // TTL 15 min by default
+}
+```
+
+| Endpoint | Body | Answer |
+|---|---|---|
+| `POST /password/forgot` | `{"email"}` | always `202`, empty |
+| `POST /password/reset` | `{"token", "password"}` | `204`; `400 invalid_token` or a password error |
+| `POST /magic-link` | `{"email"}` | always `202`, empty |
+| `POST /magic-link/verify` | `{"token"}` | signs in like `/login`; `400 invalid_token` |
+
+- **The link opens your page, not goauth.** goauth adds `?token=...` to the configured `URL`; your page reads it and POSTs it to goauth. A token is never used up by a `GET`, because mail scanners and link previews open links on their own.
+- **Same answer for every email.** The lookup and the email happen in the background after the `202`, so neither the answer nor its timing shows whether an account exists. Only existing, enabled accounts get an email; magic links do not create accounts. Up to 16 emails are sent at once; beyond that a request is dropped and logged. Call `a.Flush(ctx)` on shutdown, after stopping the HTTP server, so pending emails finish.
+- **A reset** checks the new password first (a weak one does not use up the link), then invalidates the user's other reset links and ends every session or refresh token. It does not sign the user in.
+- `e.URL` contains the token: do not log it.
+- For your own flow, use `a.RequestPasswordReset`, `a.ResetPassword`, `a.RequestMagicLink` and `a.VerifyMagicLink`, which run synchronously and return errors.
 
 ## Target API (later milestones)
 
@@ -192,6 +225,9 @@ On by default. Each limit is a fixed window that starts at the first request for
 | `LoginPerEmail` | email (stored as its SHA-256) | 7 per 15 minutes |
 | `RegisterPerIP` | client IP (IPv6 by /64) | 3 per hour |
 | `RefreshPerIP` | client IP (IPv6 by /64) | 42 per minute |
+| `EmailLinkPerIP` | client IP, reset and magic-link requests together | 10 per hour |
+| `EmailLinkPerEmail` | email hash, both flows together | 3 per hour |
+| `TokenUsePerIP` | client IP, `/password/reset` and `/magic-link/verify` | 14 per minute |
 
 ```go
 goauth.Config{
@@ -209,7 +245,7 @@ goauth.Config{
 - **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted.
 - **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes, and repeat it every 15 minutes for as long as they keep sending requests. Successful logins count too, so 8 logins of one account within 15 minutes are blocked. Without this limit, an attack spread over many IPs would have no limit per account. Raise it, or turn it off with `Requests: -1`, if that trade-off does not suit you.
 - **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
-- Password reset and OAuth limits come with those features (M6).
+- OAuth limits come with OAuth (M7).
 
 ## Audit logs
 
@@ -224,14 +260,17 @@ type AuditSink interface {
 | Event | Outcome | Metadata |
 |---|---|---|
 | `register` | `success`, `failure` | `reason`: `email_taken`, `invalid_email`, `weak_password` |
-| `login.success` | `success` | `strategy` |
-| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded |
+| `login.success` | `success` | `strategy`, `method` (`password`, `magic_link`) |
+| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded. Magic links: `reason: invalid_token`, `method` |
 | `logout` | `success` | `scope`: `current`, `all` |
 | `token.refresh` | `success`, `failure` | `reason`: `invalid`, `revoked`, `expired`, `disabled` |
 | `authz.denied` | `denied` | `required_roles` or `required_permissions`, `method`, `path` |
 | `ratelimit.exceeded` | `denied` | `endpoint`, `key` (`ip` or `email`) |
+| `password.reset.requested`, `magic_link.requested` | `success` | user ID only when the account exists |
+| `password.reset.completed` | `success`, `failure` | `reason: invalid_token` on failure |
+| `token.revoke` | `success` | `reason: password_reset` (every session or refresh token ended) |
 
-Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens and session IDs are never recorded, and a test checks every flow for them. Password reset and OAuth events come in M6.
+Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens and session IDs are never recorded, and a test checks every flow for them. OAuth events come in M7.
 
 ## Security notes
 
