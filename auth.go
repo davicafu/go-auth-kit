@@ -55,9 +55,15 @@ type Config struct {
 	// /magic-link/verify. Off while its URL is empty. Needs Mailer and
 	// OneTimeTokens.
 	MagicLink EmailLinkConfig
+	// OAuth enables sign-in with OAuth providers. Off while it has no
+	// providers. Needs OAuthIdentities and OneTimeTokens.
+	OAuth OAuthConfig
+	// OAuthIdentities stores which provider accounts belong to which user.
+	OAuthIdentities OAuthIdentityStore
 	// Mailer sends password-reset and magic-link emails.
 	Mailer Mailer
-	// OneTimeTokens stores password-reset and magic-link tokens.
+	// OneTimeTokens stores password-reset and magic-link tokens, and OAuth
+	// state, link tickets and exchange codes.
 	OneTimeTokens OneTimeTokenStore
 	// Cookie configures StrategyCookie.
 	Cookie CookieConfig
@@ -138,6 +144,8 @@ type Auth struct {
 	magic      *emailLink // nil when magic links are off
 	mailer     Mailer
 	oneTime    OneTimeTokenStore
+	oauth      *oauthSetup // nil when OAuth is off
+	identities OAuthIdentityStore
 	sendSlots  chan struct{}
 	background backgroundWork
 
@@ -222,6 +230,9 @@ func New(cfg Config) (*Auth, error) {
 		return nil, err
 	}
 	if err := a.configureEmailLinks(cfg); err != nil {
+		return nil, err
+	}
+	if err := a.configureOAuth(cfg); err != nil {
 		return nil, err
 	}
 	if err := a.configureStrategy(cfg); err != nil {
@@ -333,6 +344,11 @@ func (a *Auth) login(ctx context.Context, email, password string) (Identity, str
 		return Identity{}, "", fmt.Errorf("goauth: load user: %w", err)
 	}
 
+	if u.PasswordHash == "" {
+		// An account created through OAuth has no password (yet).
+		a.compareDummy(ctx, password)
+		return Identity{}, u.ID, ErrInvalidCredentials
+	}
 	ok, err := a.hasher.Verify(ctx, u.PasswordHash, password)
 	if err != nil {
 		// The hash is empty or corrupted. Fail closed with the generic error

@@ -39,6 +39,14 @@ func (a *Auth) Handler() http.Handler {
 		mux.HandleFunc("POST /magic-link", a.handleMagicLink)
 		mux.HandleFunc("POST /magic-link/verify", a.handleMagicLinkVerify)
 	}
+	if a.oauth != nil {
+		mux.HandleFunc("GET /oauth/{provider}/login", a.handleOAuthStart)
+		mux.HandleFunc("GET /oauth/{provider}/callback", a.handleOAuthCallback)
+		mux.Handle("POST /oauth/{provider}/link", a.requireIdentity(http.HandlerFunc(a.handleOAuthLink)))
+		if a.strategy == StrategyJWT {
+			mux.HandleFunc("POST /oauth/{provider}/exchange", a.handleOAuthExchange)
+		}
+	}
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -142,18 +150,25 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 const (
 	methodPassword  = "password"
 	methodMagicLink = "magic_link"
+	methodOAuth     = "oauth"
 )
 
-// signIn issues a session or tokens for id, per the strategy.
-func (a *Auth) signIn(w http.ResponseWriter, r *http.Request, id Identity, method string) {
+// signIn issues a session or tokens for id, per the strategy. meta is
+// added to the login.success event.
+func (a *Auth) signIn(w http.ResponseWriter, r *http.Request, id Identity, method string, meta ...string) {
 	if a.strategy == StrategyJWT {
-		a.loginJWT(w, r, id, method)
+		a.loginJWT(w, r, id, method, meta...)
 		return
 	}
-	a.loginSession(w, r, id, method)
+	if err := a.startSession(w, r, id, method, meta...); err != nil {
+		a.internalError(w, r, "create session", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, identityResponse{UserID: id.UserID, Email: id.Email})
 }
 
-func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity, method string) {
+// startSession creates a session for id and sets its cookie.
+func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, id Identity, method string, meta ...string) error {
 	ctx := r.Context()
 	// A login always starts a new session (no session fixation); the
 	// session the client already had, if any, is ended.
@@ -168,15 +183,14 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity,
 		ExpiresAt: now.Add(a.cookie.TTL), LastSeenAt: now, UserAgent: ua, IP: ip,
 	})
 	if err != nil {
-		a.internalError(w, r, "create session", err)
-		return
+		return err
 	}
 	http.SetCookie(w, a.sessionCookie(raw, now.Add(a.cookie.TTL), int(a.cookie.TTL/time.Second)))
-	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "cookie", "method", method)
-	writeJSON(w, http.StatusOK, identityResponse{UserID: id.UserID, Email: id.Email})
+	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, append([]string{"strategy", "cookie", "method", method}, meta...)...)
+	return nil
 }
 
-func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity, method string) {
+func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity, method string, meta ...string) {
 	// Roles are signed into the access token, so they are loaded here and
 	// not in Login: cookie sessions load them per request instead.
 	roles, err := a.userRoles(r.Context(), id.UserID)
@@ -197,7 +211,7 @@ func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity, met
 		return
 	}
 	if a.writeAccessToken(w, r, id, now, raw) {
-		a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt", "method", method)
+		a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, append([]string{"strategy", "jwt", "method", method}, meta...)...)
 	}
 }
 

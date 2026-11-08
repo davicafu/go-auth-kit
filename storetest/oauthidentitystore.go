@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -78,7 +79,7 @@ func TestOAuthIdentityStore(t *testing.T, newStore func(t *testing.T) goauth.OAu
 		var wg sync.WaitGroup
 		for i := range 8 {
 			wg.Go(func() {
-				err := s.Create(ctx, identity("github", "42", string(rune('a'+i))))
+				err := s.Create(ctx, identity("github", "42", fmt.Sprintf("u%d", i)))
 				switch {
 				case err == nil:
 					wins.Add(1)

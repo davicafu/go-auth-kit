@@ -65,18 +65,9 @@ func resolveEmailLink(name string, c EmailLinkConfig, defaultTTL time.Duration) 
 		}
 		return nil, nil
 	}
-	u, err := url.Parse(c.URL)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("%w: %s.URL %q must be an absolute URL", ErrInvalidConfig, name, c.URL)
-	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		if h := u.Hostname(); h != "localhost" && h != "127.0.0.1" && h != "::1" {
-			return nil, fmt.Errorf("%w: %s.URL must use https (http only for localhost)", ErrInvalidConfig, name)
-		}
-	default:
-		return nil, fmt.Errorf("%w: %s.URL must use https", ErrInvalidConfig, name)
+	u, err := parseHTTPSURL(name+".URL", c.URL)
+	if err != nil {
+		return nil, err
 	}
 	if u.Query().Has("token") {
 		return nil, fmt.Errorf("%w: %s.URL already has a token parameter", ErrInvalidConfig, name)
@@ -88,6 +79,30 @@ func resolveEmailLink(name string, c EmailLinkConfig, defaultTTL time.Duration) 
 		c.TTL = defaultTTL
 	}
 	return &emailLink{url: u, ttl: c.TTL}, nil
+}
+
+// parseHTTPSURL parses a configured absolute URL, which must use https,
+// or http only for localhost.
+func parseHTTPSURL(field, raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("%w: %s %q must be an absolute URL", ErrInvalidConfig, field, raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !isLocalhost(u) {
+			return nil, fmt.Errorf("%w: %s must use https (http only for localhost)", ErrInvalidConfig, field)
+		}
+	default:
+		return nil, fmt.Errorf("%w: %s must use https", ErrInvalidConfig, field)
+	}
+	return u, nil
+}
+
+func isLocalhost(u *url.URL) bool {
+	h := u.Hostname()
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // link returns the page URL with the token added.
