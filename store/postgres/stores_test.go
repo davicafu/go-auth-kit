@@ -20,6 +20,12 @@ func TestRefreshTokenStore(t *testing.T) {
 	})
 }
 
+func TestOneTimeTokenStore(t *testing.T) {
+	storetest.TestOneTimeTokenStore(t, func(t *testing.T) goauth.OneTimeTokenStore {
+		return postgres.NewOneTimeTokenStore(newDB(t))
+	})
+}
+
 func TestRoleStore(t *testing.T) {
 	storetest.TestRoleStore(t, func(t *testing.T) goauth.RoleStore {
 		return postgres.NewRoleStore(newDB(t))

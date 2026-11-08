@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,14 +56,26 @@ func newDB(t *testing.T) *sql.DB {
 	return db
 }
 
+// migrate applies every migration in direction: "up" in order, "down" in
+// reverse order.
 func migrate(t *testing.T, db *sql.DB, direction string) {
 	t.Helper()
-	b, err := postgres.Migrations.ReadFile(fmt.Sprintf("migrations/0001_init.%s.sql", direction))
-	if err != nil {
-		t.Fatal(err)
+	files, err := fs.Glob(postgres.Migrations, fmt.Sprintf("migrations/*.%s.sql", direction))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migrations %s: %v", direction, err)
 	}
-	if _, err := db.ExecContext(context.Background(), string(b)); err != nil {
-		t.Fatalf("migrate %s: %v", direction, err)
+	slices.Sort(files)
+	if direction == "down" {
+		slices.Reverse(files)
+	}
+	for _, f := range files {
+		b, err := postgres.Migrations.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(context.Background(), string(b)); err != nil {
+			t.Fatalf("migrate %s: %v", f, err)
+		}
 	}
 }
 

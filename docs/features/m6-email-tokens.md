@@ -70,7 +70,7 @@ Decisions (approved 2026-11-08: "su dake" (sic)):
 - [x] T2 S3 S7: `Mailer`, config, validation, background sender. Route: inline.
 - [x] T3 S1 S2 S4 S8: password reset flow, limits, events. Route: inline.
 - [x] T4 S5 S6 S8: magic link flow, limits, events. Route: inline.
-- [ ] T5 S2: Postgres and Redis `OneTimeTokenStore`, migration `0002`. Route: inline.
+- [x] T5 S2: Postgres and Redis `OneTimeTokenStore`, migration `0002`. Route: inline.
 - [ ] T6: README, example, leak guard extension. Route: inline.
 
 ## Log
@@ -91,3 +91,7 @@ Decisions (approved 2026-11-08: "su dake" (sic)):
   - `VerifyMagicLink` returns the identity without issuing a session or tokens, for apps with their own transport.
   - `TestMagicLink_Rejections` asks for more links than the default per-email limit, so it turns that limit off.
   - Mutations killed: wrong purpose on verify, `RequestMagicLink` with the reset TTL (after the Go API test began checking the email), wrong method, verify while off, endpoints mounted with reset, wrong requested event. Survived: the cookie sign-in dropping email and roles from the identity, which is equivalent, since the session stores only the user ID and both are reloaded on each request.
+- L9 (2026-11-08) T5: RED (`undefined: postgres.NewOneTimeTokenStore`) → GREEN for both adapters.
+  - Postgres: migration `0002_one_time_tokens`, with an index on `(user_id, purpose)`. `Consume` is a single `DELETE ... RETURNING`. The test helper now applies every migration in order, and the reverse for down.
+  - Redis: `NewOneTimeTokenStore` (it panics on a Cluster client, like the other stores), a per-user, per-purpose index, and a consume script that leaves a wrong-purpose token in place.
+  - Mutations killed: purpose ignored (both adapters), token not deleted, no expiry check (both), index shared across purposes, `DeleteAllForUser` across purposes.

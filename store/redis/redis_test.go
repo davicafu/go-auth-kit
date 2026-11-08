@@ -196,6 +196,7 @@ func TestConstructorsRejectClusterClient(t *testing.T) {
 	for name, build := range map[string]func(){
 		"sessions": func() { redis.NewSessionStore(c) },
 		"tokens":   func() { redis.NewRefreshTokenStore(c) },
+		"one-time": func() { redis.NewOneTimeTokenStore(c) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
@@ -206,6 +207,13 @@ func TestConstructorsRejectClusterClient(t *testing.T) {
 			build()
 		})
 	}
+}
+
+func TestOneTimeTokenStore(t *testing.T) {
+	storetest.TestOneTimeTokenStore(t, func(t *testing.T) goauth.OneTimeTokenStore {
+		c, prefix := newClient(t)
+		return redis.NewOneTimeTokenStore(c, redis.WithKeyPrefix(prefix))
+	})
 }
 
 func TestRateLimiter(t *testing.T) {
