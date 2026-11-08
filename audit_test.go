@@ -108,7 +108,7 @@ func TestAudit_Flows(t *testing.T) {
 			wantEvents(t, e, sink.take(),
 				want{"login.failure", "failure", "", nil},
 				want{"login.failure", "failure", ada, nil},
-				want{"login.success", "success", ada, map[string]string{"strategy": name}})
+				want{"login.success", "success", ada, map[string]string{"strategy": name, "method": "password"}})
 
 			var cred reqOpt
 			var logoutBody any

@@ -35,6 +35,10 @@ func (a *Auth) Handler() http.Handler {
 		mux.HandleFunc("POST /password/forgot", a.handleForgot)
 		mux.HandleFunc("POST /password/reset", a.handleReset)
 	}
+	if a.magic != nil {
+		mux.HandleFunc("POST /magic-link", a.handleMagicLink)
+		mux.HandleFunc("POST /magic-link/verify", a.handleMagicLinkVerify)
+	}
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -133,14 +137,25 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "login", err)
 		return
 	}
-	if a.strategy == StrategyJWT {
-		a.loginJWT(w, r, id)
-		return
-	}
-	a.loginSession(w, r, id)
+	a.signIn(w, r, id, methodPassword)
 }
 
-func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity) {
+// Sign-in methods, recorded in login events.
+const (
+	methodPassword  = "password"
+	methodMagicLink = "magic_link"
+)
+
+// signIn issues a session or tokens for id, per the strategy.
+func (a *Auth) signIn(w http.ResponseWriter, r *http.Request, id Identity, method string) {
+	if a.strategy == StrategyJWT {
+		a.loginJWT(w, r, id, method)
+		return
+	}
+	a.loginSession(w, r, id, method)
+}
+
+func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity, method string) {
 	ctx := r.Context()
 	// A login always starts a new session (no session fixation); the
 	// session the client already had, if any, is ended.
@@ -159,11 +174,11 @@ func (a *Auth) loginSession(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	http.SetCookie(w, a.sessionCookie(raw, now.Add(a.cookie.TTL), int(a.cookie.TTL/time.Second)))
-	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "cookie")
+	a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "cookie", "method", method)
 	writeJSON(w, http.StatusOK, identityResponse{UserID: id.UserID, Email: id.Email})
 }
 
-func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
+func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity, method string) {
 	// Roles are signed into the access token, so they are loaded here and
 	// not in Login: cookie sessions load them per request instead.
 	roles, err := a.userRoles(r.Context(), id.UserID)
@@ -184,7 +199,7 @@ func (a *Auth) loginJWT(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	if a.writeAccessToken(w, r, id, now, raw) {
-		a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt")
+		a.audit(r, EventLoginSuccess, OutcomeSuccess, id.UserID, "strategy", "jwt", "method", method)
 	}
 }
 
