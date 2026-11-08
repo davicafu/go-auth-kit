@@ -31,3 +31,9 @@ func TestRoleStore(t *testing.T) {
 		return postgres.NewRoleStore(newDB(t))
 	})
 }
+
+func TestOAuthIdentityStore(t *testing.T) {
+	storetest.TestOAuthIdentityStore(t, func(t *testing.T) goauth.OAuthIdentityStore {
+		return postgres.NewOAuthIdentityStore(newDB(t))
+	})
+}
