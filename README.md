@@ -237,12 +237,14 @@ goauth.Config{
         LoginPerIP:    goauth.Limit{Requests: 30, Window: time.Minute},
         RegisterPerIP: goauth.Limit{Requests: -1}, // off
     },
-    TrustedProxies: []string{"10.0.0.0/8"}, // your load balancers
+    TrustedProxies: []string{"10.0.12.0/28"}, // only your load balancers
 }
 ```
 
 - **Several instances:** the default in-memory limiter counts per process, so use `redis.NewRateLimiter`, which also works on Redis Cluster.
-- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted.
+- **Memory limiter size:** it holds at most 100,000 keys, since clients choose them (each email and IPv6 /64 is one). While full, new keys pass uncounted and goauth logs a warning once; keys it already holds are still limited. Under that load, use Redis.
+- **Email keys:** per-email limits key on the email's SHA-256, so a shared limiter does not store addresses in clear. The hash is not secret: anyone who can list the Redis keys can check whether a known email is among them. Restrict access to Redis accordingly.
+- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted. **List only the proxies:** every address in a listed range is trusted to write `X-Forwarded-For`, so a client inside it (for example a broad `10.0.0.0/8` that also covers internal clients) can choose the IP goauth sees, and with it a fresh rate limit per request.
 - **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes, and repeat it every 15 minutes for as long as they keep sending requests. Successful logins count too, so 8 logins of one account within 15 minutes are blocked. Without this limit, an attack spread over many IPs would have no limit per account. Raise it, or turn it off with `Requests: -1`, if that trade-off does not suit you.
 - **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
 - OAuth limits come with OAuth (M7).

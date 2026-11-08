@@ -73,7 +73,10 @@ type Config struct {
 	// the service, as CIDR prefixes ("10.0.0.0/8") or addresses. Only
 	// requests from them have their X-Forwarded-For header read to find
 	// the client IP, which rate limits and audit events use. Empty means
-	// the client IP is always the TCP peer.
+	// the client IP is always the TCP peer. List only the proxies: every
+	// address in a listed range is trusted to write X-Forwarded-For, so a
+	// client inside one (for example a broad "10.0.0.0/8" that also covers
+	// internal clients) can choose the IP goauth sees.
 	TrustedProxies []string
 	// TrustedOrigins are extra origins ("https://app.example.com") allowed
 	// to send cross-origin state-changing requests under StrategyCookie.
@@ -125,6 +128,7 @@ type Auth struct {
 	proxies trustedProxies
 	// warnForwardedFor logs once that X-Forwarded-For is being ignored.
 	warnForwardedFor sync.Once
+	warnLimiterFull  sync.Once
 	auditSink        AuditSink
 	requestID        func(*http.Request) string
 	limiter          RateLimiter

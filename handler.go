@@ -117,7 +117,9 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// The email is hashed so a shared limiter (Redis) holds no addresses.
+	// The email is hashed so a shared limiter (Redis) does not hold it in
+	// clear. An unkeyed hash of a low-entropy value is not anonymous: anyone
+	// who can list the keys can test known emails against them.
 	// Malformed emails cannot log in, so they are limited by IP only.
 	if email, err := normalizeEmail(req.Email); err == nil &&
 		!a.allow(w, r, "login", "email", hashToken(email), a.limits.LoginPerEmail) {

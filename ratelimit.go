@@ -2,6 +2,7 @@ package goauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -34,16 +35,25 @@ type RateLimiter interface {
 // sweepInterval bounds how often the memory limiter scans for expired keys.
 const sweepInterval = time.Minute
 
+// maxMemoryRateLimitKeys caps the windows the memory limiter holds (a few
+// tens of MB), since clients choose the keys: every email and IPv6 /64
+// they send creates one.
+const maxMemoryRateLimitKeys = 100_000
+
+// errRateLimiterFull is returned, with an allowing Decision, by the memory
+// limiter for a new key while it holds maxMemoryRateLimitKeys windows.
+var errRateLimiterFull = errors.New("goauth: memory rate limiter full, request allowed uncounted")
+
 type memoryWindow struct {
 	count int
 	ends  time.Time
 }
 
 // memoryRateLimiter keeps its windows in a map. Expired windows are
-// removed at most once per sweepInterval, so memory is bounded by the keys
-// seen in the last window plus sweepInterval.
+// removed at most once per sweepInterval, and at most maxKeys are held.
 type memoryRateLimiter struct {
 	now       func() time.Time
+	maxKeys   int
 	mu        sync.Mutex
 	windows   map[string]memoryWindow
 	nextSweep time.Time
@@ -52,13 +62,15 @@ type memoryRateLimiter struct {
 // NewMemoryRateLimiter returns a RateLimiter that keeps its counts in
 // process memory. Limits are therefore per process: with several
 // instances behind a load balancer, use a shared limiter such as Redis.
+// It holds at most 100,000 keys; while full, a new key is allowed without
+// being counted and Allow returns that Decision with a non-nil error.
 // It is the default when Config.RateLimiter is nil.
 func NewMemoryRateLimiter() RateLimiter {
 	return newMemoryRateLimiter(time.Now)
 }
 
 func newMemoryRateLimiter(now func() time.Time) *memoryRateLimiter {
-	return &memoryRateLimiter{now: now, windows: make(map[string]memoryWindow)}
+	return &memoryRateLimiter{now: now, maxKeys: maxMemoryRateLimitKeys, windows: make(map[string]memoryWindow)}
 }
 
 // Allow implements RateLimiter.
@@ -76,6 +88,9 @@ func (m *memoryRateLimiter) Allow(_ context.Context, key string, limit Limit) (D
 	}
 
 	w, ok := m.windows[key]
+	if !ok && len(m.windows) >= m.maxKeys {
+		return Decision{Allowed: true}, errRateLimiterFull
+	}
 	if !ok || !now.Before(w.ends) {
 		w = memoryWindow{ends: now.Add(limit.Window)}
 	}
@@ -151,6 +166,13 @@ func (a *Auth) allow(w http.ResponseWriter, r *http.Request, endpoint, kind, val
 		return true
 	}
 	d, err := a.limiter.Allow(r.Context(), endpoint+":"+kind+":"+value, limit)
+	if errors.Is(err, errRateLimiterFull) {
+		a.warnLimiterFull.Do(func() {
+			a.logger.WarnContext(r.Context(), "goauth: memory rate limiter full, new keys pass uncounted; "+
+				"use a shared limiter such as Redis under this load")
+		})
+		return true
+	}
 	if err != nil {
 		a.logger.ErrorContext(r.Context(), "goauth: rate limiter failed, request allowed", "err", err)
 		return true
