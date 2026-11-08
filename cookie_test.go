@@ -256,6 +256,14 @@ func (s disablingStore) GetByID(ctx context.Context, id string) (goauth.User, er
 	return u, err
 }
 
+func (s disablingStore) GetByEmail(ctx context.Context, email string) (goauth.User, error) {
+	u, err := s.UserStore.GetByEmail(ctx, email)
+	if err == nil && s.disabled[u.ID] {
+		u.DisabledAt = time.Now()
+	}
+	return u, err
+}
+
 func TestCookie_DisabledUserLosesSession(t *testing.T) {
 	store := disablingStore{UserStore: memory.NewUserStore(), disabled: map[string]bool{}}
 	e := newEnv(t, goauth.StrategyCookie, func(c *goauth.Config) { c.Users = store })

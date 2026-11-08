@@ -31,6 +31,10 @@ func (a *Auth) Handler() http.Handler {
 	if a.strategy == StrategyJWT {
 		mux.HandleFunc("POST /refresh", a.handleRefresh)
 	}
+	if a.reset != nil {
+		mux.HandleFunc("POST /password/forgot", a.handleForgot)
+		mux.HandleFunc("POST /password/reset", a.handleReset)
+	}
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

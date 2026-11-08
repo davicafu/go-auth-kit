@@ -51,6 +51,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D14 | Post-v1: a standalone HTTP server (`cmd/goauth-server`, own module) built on the library | Lets non-Go apps use goauth over HTTP. The library stays the product for Go apps; the server only adds configuration, wiring and packaging |
 | D15 | RBAC is hybrid: the role → permissions map is defined in code (`Config.RolePermissions`); user → role assignments live in a `RoleStore` | Changing what a role may do goes through a reviewed PR; assigning a role to a user is a runtime operation. Permission checks need no store read. With JWT, roles are signed into the access token, so a change applies at the next login or refresh |
 | D16 | Rate limits are on by default (in-memory limiter unless one is configured), in fixed windows: login 14/min per IP and 7/15 min per email, register 3/hour per IP, refresh 42/min per IP. A limiter error lets requests through | Brute-force protection without configuration; the per-email limit caps attacks spread over many IPs, at the cost of a 15-minute login block an attacker can trigger for a known email. Failing open keeps a Redis outage from becoming a login outage |
+| D17 | Every sign-in method beyond email + password (password reset, magic link, OAuth, passkeys) is opt-in: a method that is not configured has no endpoints. Delivered as M6 (reset + magic link), M7 (OAuth), M8 (passkeys) | Requested 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). Reset and magic link share one mechanism (a single-use token sent by email); passkeys depend on `go-webauthn/webauthn`, whose dependency tree belongs in its own nested module (D11) |
 
 ## 6. Functional requirements
 
@@ -103,6 +104,16 @@ Go backend developers building services (monoliths or microservices) who need au
 - **FR-26** Reset tokens are random, stored hashed, single-use and short-lived (proposed default 30 min).
 - **FR-27** Delivery goes through a `Mailer` (or `ResetNotifier`) interface supplied by the service. The module does not send email itself.
 - **FR-28** Completing a reset revokes existing sessions/refresh tokens.
+
+### 6.7b Magic link
+
+- **FR-38** Opt-in passwordless login: `POST /magic-link` accepts an email and always responds the same way; an existing, enabled account receives a single-use, short-lived link through the `Mailer`.
+- **FR-39** The link is consumed by `POST /magic-link/verify`, which signs the user in with the configured strategy. Tokens are random, stored hashed and single-use.
+
+### 6.9 Passkeys
+
+- **FR-40** Opt-in WebAuthn passkeys: a signed-in user can register passkeys, and a user can sign in with one (discoverable credentials), issuing a session or tokens per the configured strategy.
+- **FR-41** Passkey support lives in its own nested module, so the core does not depend on a WebAuthn library.
 
 ### 6.5b Rate limiting
 
@@ -207,6 +218,10 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 | GET | `/oauth/{provider}/callback` | both | OAuth callback |
 | POST | `/password/forgot` | both | Request reset |
 | POST | `/password/reset` | both | Complete reset |
+| POST | `/magic-link` | both | Request a sign-in link |
+| POST | `/magic-link/verify` | both | Sign in with a link token |
+| POST | `/passkeys/register/begin`, `/passkeys/register/finish` | both | Add a passkey (signed in) |
+| POST | `/passkeys/login/begin`, `/passkeys/login/finish` | both | Sign in with a passkey |
 
 ## 10. Data model (managed mode, indicative)
 
@@ -243,9 +258,11 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 3. **M3 RBAC:** roles, permissions, middleware, `Can` API.
 4. **M4 Persistence:** Postgres and Redis implementations, migrations, contract tests.
 5. **M5 Hardening:** rate limiting (memory + Redis), audit logging (`AuditSink` + slog), CSRF, security tests.
-6. **M6 OAuth + reset:** GitHub, Google, password reset flow, `Mailer` interface.
-7. **M7 Adapters and docs:** chi, gin, echo adapters, examples, documentation, v1.0 release.
-8. **M8 Standalone server (post-v1, D14):** `cmd/goauth-server` in its own module: environment configuration, Postgres/Redis wiring, CORS, Dockerfile, OpenAPI description of the HTTP API.
+6. **M6 Email tokens:** password reset and magic link, `Mailer` interface, single-use token stores.
+7. **M7 OAuth:** GitHub, Google, provider interface.
+8. **M8 Passkeys:** WebAuthn registration and login, nested module.
+9. **M9 Adapters and docs:** chi, gin, echo adapters, examples, documentation, v1.0 release.
+10. **M10 Standalone server (post-v1, D14):** `cmd/goauth-server` in its own module: environment configuration, Postgres/Redis wiring, CORS, Dockerfile, OpenAPI description of the HTTP API.
 
 ## 14. Open questions
 

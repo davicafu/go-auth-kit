@@ -19,6 +19,10 @@ const (
 	EventTokenRefresh      = "token.refresh"
 	EventAuthzDenied       = "authz.denied"
 	EventRateLimitExceeded = "ratelimit.exceeded"
+	EventTokenRevoke       = "token.revoke"
+	EventResetRequested    = "password.reset.requested"
+	EventResetCompleted    = "password.reset.completed"
+	EventMagicLinkRequest  = "magic_link.requested"
 )
 
 // Audit event outcomes.
@@ -106,16 +110,29 @@ func headerRequestID(r *http.Request) string {
 
 // audit records an event about r. meta is alternating keys and values.
 func (a *Auth) audit(r *http.Request, typ, outcome, userID string, meta ...string) {
+	a.auditer(r)(r.Context(), typ, outcome, userID, meta...)
+}
+
+// auditFunc records an event with the request details captured earlier.
+type auditFunc func(ctx context.Context, typ, outcome, userID string, meta ...string)
+
+// auditer captures r's client details, so events can be recorded after
+// the handler has returned (by background work).
+func (a *Auth) auditer(r *http.Request) auditFunc {
 	ua, ip := a.clientMetadata(r)
-	e := AuditEvent{
-		Time: a.now(), Type: typ, Outcome: outcome, UserID: userID,
-		IP: ip, UserAgent: ua, RequestID: a.requestID(r),
+	reqID := a.requestID(r)
+	return func(ctx context.Context, typ, outcome, userID string, meta ...string) {
+		a.record(ctx, AuditEvent{Type: typ, Outcome: outcome, UserID: userID, IP: ip, UserAgent: ua, RequestID: reqID}, meta)
 	}
+}
+
+func (a *Auth) record(ctx context.Context, e AuditEvent, meta []string) {
+	e.Time = a.now()
 	if len(meta) > 0 {
 		e.Metadata = make(map[string]string, len(meta)/2)
 		for i := 0; i+1 < len(meta); i += 2 {
 			e.Metadata[meta[i]] = meta[i+1]
 		}
 	}
-	a.auditSink.Record(r.Context(), e)
+	a.auditSink.Record(ctx, e)
 }

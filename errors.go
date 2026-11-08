@@ -41,6 +41,13 @@ var (
 	// implementations when no session or token matches the hash.
 	ErrTokenNotFound = errors.New("goauth: token not found")
 
+	// ErrInvalidToken reports a password-reset or magic-link token that is
+	// unknown, already used or expired, or whose account is disabled.
+	ErrInvalidToken = errors.New("goauth: invalid or expired token")
+
+	// ErrNotEnabled reports a call to a flow that Config does not enable.
+	ErrNotEnabled = errors.New("goauth: feature not enabled")
+
 	// ErrUserNotFound is returned by UserStore implementations when no
 	// user matches. Login never returns it to callers.
 	ErrUserNotFound = errors.New("goauth: user not found")

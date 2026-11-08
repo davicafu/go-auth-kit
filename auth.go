@@ -48,6 +48,17 @@ type Config struct {
 	// turns RBAC off: no role can be assigned, Can always returns false and
 	// every Require* panics when it is built, since no role is declared.
 	RolePermissions map[string][]string
+	// PasswordReset enables POST /password/forgot and /password/reset.
+	// Off while its URL is empty. Needs Mailer and OneTimeTokens.
+	PasswordReset EmailLinkConfig
+	// MagicLink enables passwordless login with POST /magic-link and
+	// /magic-link/verify. Off while its URL is empty. Needs Mailer and
+	// OneTimeTokens.
+	MagicLink EmailLinkConfig
+	// Mailer sends password-reset and magic-link emails.
+	Mailer Mailer
+	// OneTimeTokens stores password-reset and magic-link tokens.
+	OneTimeTokens OneTimeTokenStore
 	// Cookie configures StrategyCookie.
 	Cookie CookieConfig
 	// JWT configures StrategyJWT.
@@ -118,6 +129,13 @@ type Auth struct {
 	requestID        func(*http.Request) string
 	limiter          RateLimiter
 	limits           RateLimits
+
+	reset      *emailLink // nil when password reset is off
+	magic      *emailLink // nil when magic links are off
+	mailer     Mailer
+	oneTime    OneTimeTokenStore
+	sendSlots  chan struct{}
+	background sync.WaitGroup
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -197,6 +215,9 @@ func New(cfg Config) (*Auth, error) {
 		a.limiter = newMemoryRateLimiter(a.now)
 	}
 	if err := a.configureRBAC(cfg); err != nil {
+		return nil, err
+	}
+	if err := a.configureEmailLinks(cfg); err != nil {
 		return nil, err
 	}
 	if err := a.configureStrategy(cfg); err != nil {

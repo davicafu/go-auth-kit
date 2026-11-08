@@ -94,6 +94,12 @@ type RateLimits struct {
 	LoginPerEmail Limit // default 7 per 15 minutes
 	RegisterPerIP Limit // default 3 per hour
 	RefreshPerIP  Limit // default 42 per minute
+	// EmailLinkPerIP and EmailLinkPerEmail limit requests for password
+	// reset and magic-link emails, both flows together.
+	EmailLinkPerIP    Limit // default 10 per hour
+	EmailLinkPerEmail Limit // default 3 per hour
+	// TokenUsePerIP limits /password/reset and /magic-link/verify.
+	TokenUsePerIP Limit // default 14 per minute
 }
 
 // Default limits, used for zero fields of RateLimits.
@@ -102,6 +108,10 @@ var (
 	DefaultLoginPerEmail = Limit{Requests: 7, Window: 15 * time.Minute}
 	DefaultRegisterPerIP = Limit{Requests: 3, Window: time.Hour}
 	DefaultRefreshPerIP  = Limit{Requests: 42, Window: time.Minute}
+
+	DefaultEmailLinkPerIP    = Limit{Requests: 10, Window: time.Hour}
+	DefaultEmailLinkPerEmail = Limit{Requests: 3, Window: time.Hour}
+	DefaultTokenUsePerIP     = Limit{Requests: 14, Window: time.Minute}
 )
 
 func resolveRateLimits(l RateLimits) (RateLimits, error) {
@@ -114,6 +124,9 @@ func resolveRateLimits(l RateLimits) (RateLimits, error) {
 		{"LoginPerEmail", &l.LoginPerEmail, DefaultLoginPerEmail},
 		{"RegisterPerIP", &l.RegisterPerIP, DefaultRegisterPerIP},
 		{"RefreshPerIP", &l.RefreshPerIP, DefaultRefreshPerIP},
+		{"EmailLinkPerIP", &l.EmailLinkPerIP, DefaultEmailLinkPerIP},
+		{"EmailLinkPerEmail", &l.EmailLinkPerEmail, DefaultEmailLinkPerEmail},
+		{"TokenUsePerIP", &l.TokenUsePerIP, DefaultTokenUsePerIP},
 	} {
 		switch {
 		case *f.l == Limit{}:
