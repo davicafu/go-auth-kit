@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -100,4 +102,73 @@ func (e *env) loginCookieWith(t *testing.T, email, password string) *http.Cookie
 	w := e.do(t, "POST", "/auth/login", map[string]string{"email": email, "password": password})
 	wantStatus(t, w, http.StatusOK)
 	return sessionCookie(t, w)
+}
+
+// FR-37: OAuth state, codes, the PKCE verifier, exchange codes and link
+// tickets never reach an audit event or a log line.
+func TestNoOAuthSecretsInAuditEventsOrLogs(t *testing.T) {
+	for name, strategy := range strategies {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			sink := &recordingSink{}
+			e, p := oauthEnv(t, strategy, withAudit(sink), func(c *goauth.Config) {
+				c.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				c.RateLimits.OAuthPerIP = goauth.Limit{Requests: -1}
+			})
+			var secrets []string
+			// run goes through one flow and keeps every secret it sees.
+			run := func(path string, profile goauth.OAuthProfile, opts ...reqOpt) *httptest.ResponseRecorder {
+				f := e.startOAuth(t, path, opts...)
+				code, state := p.authorize(t, f.authURL, profile)
+				secrets = append(secrets, code, state, f.cookie.Value)
+				w := e.callback(t, "fake", url.Values{"code": {code}, "state": {state}}, append(opts, withCookie(f.cookie))...)
+				// Replays fail and log nothing secret either.
+				e.callback(t, "fake", url.Values{"code": {code}, "state": {state}}, withCookie(f.cookie))
+				return w
+			}
+
+			w := run("/auth/oauth/fake/login", verified("42", "ada@example.com"))
+			var cred reqOpt
+			if strategy == goauth.StrategyJWT {
+				frag, _ := url.ParseQuery(landing(t, w).Fragment)
+				x := e.do(t, "POST", "/auth/oauth/fake/exchange", map[string]string{"code": frag.Get("code")})
+				e.do(t, "POST", "/auth/oauth/fake/exchange", map[string]string{"code": frag.Get("code")})
+				tok := decode(t, x)
+				secrets = append(secrets, frag.Get("code"), tok["access_token"].(string), tok["refresh_token"].(string))
+				cred = withBearer(tok["access_token"].(string))
+			} else {
+				c := sessionCookie(t, w)
+				secrets = append(secrets, c.Value)
+				cred = withCookie(c)
+			}
+
+			lw := e.do(t, "POST", "/auth/oauth/fake/link", nil, cred)
+			linkPath := strings.TrimPrefix(decode(t, lw)["url"].(string), "https://api.example.com")
+			secrets = append(secrets, strings.TrimPrefix(linkPath, "/auth/oauth/fake/login?link="))
+			run(linkPath, verified("43", "ada.work@example.com"))
+			e.do(t, "GET", linkPath, nil)
+
+			e.register(t, "bob@example.com")
+			run("/auth/oauth/fake/login", verified("44", "bob@example.com"))
+			p.err = errors.New("provider unreachable")
+			run("/auth/oauth/fake/login", verified("45", "eve@example.com"))
+
+			events := fmt.Sprintf("%+v", sink.take())
+			if !strings.Contains(events, "oauth.link") || !strings.Contains(events, "account_exists") ||
+				!strings.Contains(logs.String(), "provider unreachable") {
+				t.Fatalf("flows did not run: events %s; logs %s", events, logs.String())
+			}
+			for _, s := range secrets {
+				if s == "" {
+					t.Fatal("empty secret collected")
+				}
+				if strings.Contains(events, s) {
+					t.Errorf("audit events contain a secret %q", s)
+				}
+				if strings.Contains(logs.String(), s) {
+					t.Errorf("logs contain a secret %q", s)
+				}
+			}
+		})
+	}
 }

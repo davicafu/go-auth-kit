@@ -110,7 +110,7 @@ Non-goals:
 - [x] T2 S1 S2 S4 S5 S6 S7: core flow (config, start, callback, linking, exchange), G6, limit, events. Tested against a fake provider.
 - [x] T3 S2: `oauth.GitHub` and `oauth.Google` adapters (dependency `golang.org/x/oauth2`).
 - [x] T4 S3: Postgres `OAuthIdentityStore`, migration `0003`.
-- [ ] T5: README, example, leak guard extension, PRODUCT_SPEC updates (open question on linking, FR-35 note).
+- [x] T5: README, example, leak guard extension, PRODUCT_SPEC updates (open question on linking, FR-35 note).
 
 ## Log
 
@@ -134,3 +134,9 @@ Non-goals:
   - Tests use `httptest` servers that check the code, verifier, redirect URI and client credentials.
   - Mutations killed: the `plain` method, no verifier, no redirect URI on exchange, the first verified email instead of the primary one, the HTTP status ignored, an empty subject, a zero GitHub ID, `email_verified` forced on, the wrong GitHub scope.
 - L8 (2026-11-08) T4: RED (`undefined: postgres.NewOAuthIdentityStore`) → GREEN against Postgres. Migration `0003_oauth_identities`: primary key `(provider, subject)`, index on `user_id`. `Create` uses `ON CONFLICT DO NOTHING` plus a row count, the same pattern as `0002`. Mutations killed: provider ignored on get, a key without the provider, a duplicate surfacing as a raw error, a down migration that keeps the table.
+- L9 (2026-11-08) T5:
+  - Leak guard: `TestNoOAuthSecretsInAuditEventsOrLogs` covers both strategies: sign-up, exchange (also replayed), link (also with the ticket reused), `account_exists` and a provider error. It checks the code, state, verifier, exchange code, link ticket and the session or tokens. It needed `OAuthPerIP` off, since it runs more than 14 flows. Injected leaks caught: the code in a log, the state in an event, the link ticket in a log.
+  - README: new "OAuth sign-in" section, plus the storage matrix, cleanup note, limit, events and security notes. Framework adapters are relabelled M9.
+  - `Example_oauth` added.
+  - PRODUCT_SPEC: D18 (no linking by email, exchange code); the account-linking open question is removed; FR-35 notes `login.success` with `method: oauth`.
+- L10 (2026-11-08) Checks: `go test -race` green in all three modules (Postgres and Redis integration included); golangci-lint, gosec and govulncheck report 0 in each.

@@ -52,6 +52,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D15 | RBAC is hybrid: the role → permissions map is defined in code (`Config.RolePermissions`); user → role assignments live in a `RoleStore` | Changing what a role may do goes through a reviewed PR; assigning a role to a user is a runtime operation. Permission checks need no store read. With JWT, roles are signed into the access token, so a change applies at the next login or refresh |
 | D16 | Rate limits are on by default (in-memory limiter unless one is configured), in fixed windows: login 14/min per IP and 7/15 min per email, register 3/hour per IP, refresh 42/min per IP. A limiter error lets requests through | Brute-force protection without configuration; the per-email limit caps attacks spread over many IPs, at the cost of a 15-minute login block an attacker can trigger for a known email. Failing open keeps a Redis outage from becoming a login outage |
 | D17 | Every sign-in method beyond email + password (password reset, magic link, OAuth, passkeys) is opt-in: a method that is not configured has no endpoints. Delivered as M6 (reset + magic link), M7 (OAuth), M8 (passkeys) | Requested 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). Reset and magic link share one mechanism (a single-use token sent by email); passkeys depend on `go-webauthn/webauthn`, whose dependency tree belongs in its own nested module (D11) |
+| D18 | OAuth never links an existing account by email: a provider account whose email already has an account is refused (`account_exists`), and linking is explicit, from a signed-in session. Under JWT, the callback hands the app a 60-second single-use exchange code in the URL fragment | Approved 2026-11-08 ("si, se garantiza la seguridad siempre en un modulo como este"). goauth does not verify emails at password registration, so linking by email would allow account pre-hijacking. Resolves the open question on account linking |
 
 ## 6. Functional requirements
 
@@ -126,7 +127,7 @@ Go backend developers building services (monoliths or microservices) who need au
 ### 6.8 Audit logs
 
 - **FR-34** `AuditSink` interface; default implementation writes structured logs through `log/slog` to stdout.
-- **FR-35** Event types (initial list): `register`, `login.success`, `login.failure`, `logout`, `token.refresh`, `token.revoke`, `password.reset.requested`, `password.reset.completed`, `password.changed`, `oauth.login`, `oauth.link`, `authz.denied`, `ratelimit.exceeded`.
+- **FR-35** Event types (initial list): `register`, `login.success`, `login.failure`, `logout`, `token.refresh`, `token.revoke`, `password.reset.requested`, `password.reset.completed`, `password.changed`, `oauth.login`, `oauth.link`, `authz.denied`, `ratelimit.exceeded`. OAuth sign-ins are `login.success` with `method: oauth` and `provider` rather than a separate `oauth.login` event (M7).
 - **FR-36** Each event includes timestamp, event type, outcome, user ID (if known), client IP, user agent, request ID and non-sensitive metadata.
 - **FR-37** Passwords, tokens, session IDs, reset tokens and OAuth codes are **never** logged.
 
@@ -268,7 +269,6 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 
 - License.
 - Who sends the reset email: `Mailer` interface only, or a reference SMTP implementation?
-- OAuth account linking: auto-link by verified email, or require explicit confirmation?
 - Transport for JWT: `Authorization` header only, or also an optional HttpOnly cookie for browser clients?
 - Does external-identity mode support password reset, or only OAuth and session/token issuance?
 - Should refresh-token rotation be an optional flag after v1?

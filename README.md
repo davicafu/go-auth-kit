@@ -85,7 +85,7 @@ curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 Postgres and Redis adapters live in their own modules, so the core never pulls in a database driver:
 
 ```bash
-go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens
+go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens, OAuth identities
 go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens, one-time tokens, rate limiter
 ```
 
@@ -116,7 +116,7 @@ a, err := goauth.New(goauth.Config{
 
   ```sql
   DELETE FROM goauth_sessions WHERE expires_at < now();
-  DELETE FROM goauth_one_time_tokens WHERE expires_at < now();
+  DELETE FROM goauth_one_time_tokens WHERE expires_at < now(); -- also OAuth state and codes
   DELETE FROM goauth_refresh_tokens WHERE expires_at < now() - interval '30 days'; -- keep revoked tokens a while for audit
   ```
 
@@ -163,9 +163,48 @@ goauth.Config{
 - `e.URL` contains the token: do not log it.
 - For your own flow, use `a.RequestPasswordReset`, `a.ResetPassword`, `a.RequestMagicLink` and `a.VerifyMagicLink`, which run synchronously and return errors.
 
+## OAuth sign-in
+
+Off until providers are configured, with no endpoints while off. GitHub and Google come in `goauth/oauth`; any other provider implements `goauth.OAuthProvider`:
+
+```go
+import "github.com/davicafu/goauth/oauth"
+
+goauth.Config{
+    // ...
+    OAuth: goauth.OAuthConfig{
+        CallbackURL: "https://api.example.com/auth",       // where a.Handler() is mounted
+        RedirectURL: "https://app.example.com/after-login", // your page, where the browser lands
+        Providers:   []goauth.OAuthProvider{oauth.GitHub(ghID, ghSecret), oauth.Google(gID, gSecret)},
+    },
+    OAuthIdentities: postgres.NewOAuthIdentityStore(db), // or memory
+    OneTimeTokens:   postgres.NewOneTimeTokenStore(db),  // state, link tickets, exchange codes
+}
+```
+
+Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example.com/auth/oauth/github/callback`) as the redirect URI with each provider.
+
+| Endpoint | Use |
+|---|---|
+| `GET /oauth/{provider}/login` | Link or redirect here to sign in; goes to the provider |
+| `GET /oauth/{provider}/callback` | The provider returns here; goauth then redirects to `RedirectURL` |
+| `POST /oauth/{provider}/link` | Signed in: returns `{"url"}`; send the browser there to link the provider |
+| `POST /oauth/{provider}/exchange` | JWT only: `{"code"}` from the landing fragment, answers like `/login` |
+
+- **Landing.**
+  - Cookie strategy: the session cookie is set, and the browser lands on `RedirectURL`.
+  - JWT strategy: the browser lands on `RedirectURL#code=...&provider=...`. Your page POSTs that code to `/oauth/{provider}/exchange` within 60 seconds, once. The fragment never reaches a server.
+  - After linking: `?linked=<provider>`.
+  - On failure: `?error=<code>`, one of `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `identity_taken`, `account_disabled`, `provider_error` or `server_error`.
+- **Accounts.** A provider account signs in to the user it is linked to. A new provider account with a **verified** email that no account uses creates an account without a password. The user can set one through password reset, if enabled.
+- **No linking by email.** If the email already has an account, the sign-in is refused with `account_exists`. The user signs in another way and links the provider from inside the app. goauth does not verify emails when someone registers with a password, so linking by email would let anyone who registers someone else's email first share that person's account later.
+- **State and PKCE.** Each flow has a single-use `state`, valid for 10 minutes, and a PKCE (S256) verifier kept in an HttpOnly cookie. A callback opened in another browser fails.
+- **Linking.** Linking starts with a navigation to goauth, so the cookie is first-party even when your app is on another domain.
+- **Rate limit.** All OAuth endpoints share a limit of 14 per minute per IP.
+
 ## Target API (later milestones)
 
-Framework adapters (M7):
+Framework adapters (M9):
 
 ```go
 import goauthchi "github.com/davicafu/goauth/adapters/chi"
@@ -211,7 +250,8 @@ All persistence goes through small interfaces (repositories). Reference implemen
 | Sessions | yes | yes | yes |
 | Refresh tokens | yes | yes | yes |
 | Rate limiting | n/a | yes | yes |
-| Password reset tokens | yes | yes | yes |
+| One-time tokens (reset, magic link, OAuth) | yes | yes | yes |
+| OAuth identities | yes | n/a | yes |
 
 > The exact matrix is to be confirmed during implementation.
 
@@ -228,6 +268,7 @@ On by default. Each limit is a fixed window that starts at the first request for
 | `EmailLinkPerIP` | client IP, reset and magic-link requests together | 10 per hour |
 | `EmailLinkPerEmail` | email hash, both flows together | 3 per hour |
 | `TokenUsePerIP` | client IP, `/password/reset` and `/magic-link/verify` | 14 per minute |
+| `OAuthPerIP` | client IP, every `/oauth/...` endpoint together | 14 per minute |
 
 ```go
 goauth.Config{
@@ -247,7 +288,6 @@ goauth.Config{
 - **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted. **List only the proxies:** every address in a listed range is trusted to write `X-Forwarded-For`, so a client inside it (for example a broad `10.0.0.0/8` that also covers internal clients) can choose the IP goauth sees, and with it a fresh rate limit per request.
 - **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes, and repeat it every 15 minutes for as long as they keep sending requests. Successful logins count too, so 8 logins of one account within 15 minutes are blocked. Without this limit, an attack spread over many IPs would have no limit per account. Raise it, or turn it off with `Requests: -1`, if that trade-off does not suit you.
 - **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
-- OAuth limits come with OAuth (M7).
 
 ## Audit logs
 
@@ -261,9 +301,9 @@ type AuditSink interface {
 
 | Event | Outcome | Metadata |
 |---|---|---|
-| `register` | `success`, `failure` | `reason`: `email_taken`, `invalid_email`, `weak_password` |
-| `login.success` | `success` | `strategy`, `method` (`password`, `magic_link`) |
-| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded. Magic links: `reason: invalid_token`, `method` |
+| `register` | `success`, `failure` | `reason`: `email_taken`, `invalid_email`, `weak_password`; OAuth sign-ups: `method: oauth`, `provider` |
+| `login.success` | `success` | `strategy`, `method` (`password`, `magic_link`, `oauth`), `provider` for OAuth |
+| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded. Magic links: `reason: invalid_token`, `method`. OAuth: `method`, `provider`, `reason` (an error code above, or `invalid_code`) |
 | `logout` | `success` | `scope`: `current`, `all` |
 | `token.refresh` | `success`, `failure` | `reason`: `invalid`, `revoked`, `expired`, `disabled` |
 | `authz.denied` | `denied` | `required_roles` or `required_permissions`, `method`, `path` |
@@ -271,14 +311,15 @@ type AuditSink interface {
 | `password.reset.requested`, `magic_link.requested` | `success` | user ID only when the account exists |
 | `password.reset.completed` | `success`, `failure` | `reason: invalid_token` on failure |
 | `token.revoke` | `success` | `reason: password_reset` (every session or refresh token ended) |
+| `oauth.link` | `success`, `failure` | `provider`, `reason` on failure |
 
-Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens and session IDs are never recorded, and a test checks every flow for them. OAuth events come in M7.
+Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens, session IDs and OAuth codes and state are never recorded, and a test checks every flow for them.
 
 ## Security notes
 
 - Passwords hashed with **bcrypt** (configurable cost). Inputs above bcrypt's 72-byte limit are rejected. Passwords are Unicode-normalized (NFKC) first.
 - Login and password-reset responses do not reveal whether an account exists.
-- OAuth uses `state` and PKCE; provider emails are only trusted when verified by the provider.
+- OAuth uses a single-use `state` and PKCE (S256); a provider email is only used to create an account when the provider says it is verified, and never to link an existing account.
 - Tokens and session IDs are generated with `crypto/rand` and stored hashed.
 
 ## Project layout (planned)
