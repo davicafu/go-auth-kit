@@ -97,3 +97,17 @@ Decisions (approved 2026-11-08: "su dake" (sic)):
   - Mutations killed: purpose ignored (both adapters), token not deleted, no expiry check (both), index shared across purposes, `DeleteAllForUser` across purposes.
 - L10 (2026-11-08) T6: the leak guard now also runs a reset (weak password first, reuse after use), a magic link (used twice) and a failing mailer, and checks the reset and magic-link tokens, the new password and the rejected weak password. It passed; injected leaks fail it: reset token in an event, magic-link token in a log line, rejected password in a log line (this one only after the weak password was added to the secrets checked). README: new "Password reset and magic links" section, new limits and events, the one-time token stores, migration order and the cleanup statement for `goauth_one_time_tokens`. `Example_emailLinks` shows a `Mailer`, both flows and `Flush` on shutdown.
 - L11 (2026-11-08) Checks: `go test -race ./...` green in all three modules (Postgres and Redis integration included); golangci-lint 0, gosec 0, govulncheck 0 in each.
+- L12 (2026-11-08) User asked for `/code-review high` on M6 ("dale"). The first run reviewed M5 by mistake (wrong target); it was rerun on `0bc59fb..0395e45`. Ten findings, all confirmed in the code, all fixed. Each fix began with a failing test (RED, observed):
+  - A password over the hasher's limit used up the token. It is now hashed before the token is consumed.
+  - A reset could change the password and then fail to end sessions. Sessions now end before the password is stored, and again afterwards, which covers a login with the old password in between.
+  - A reset left pending magic links valid. It now deletes them.
+  - A concurrent rehash made the reset fail with 500. The compare-and-swap is now retried with the reloaded hash, up to 3 times.
+  - Background sends had no deadline. Each send now gets 30 s.
+  - A panic in the `Mailer` crashed the process. It is now recovered and logged.
+  - `WaitGroup.Add` raced with `Flush`. The WaitGroup is replaced by a counter with an idle channel.
+  - The Postgres doc comment was wrong about wrong-purpose tokens. Fixed.
+  - `handleLogoutAll` now reuses `endAllForUser`.
+  - The password error codes now come from one shared `passwordErrorCode`.
+  - Mutations killed: magic or reset tokens kept, the first or second revoke removed, no retry, no recover, no timeout, idle channel not renewed, logout-all cookie clearing inverted. The last two survived at first and were killed after adding tests: a session opened during the reset, and the cookie cleared or not set on logout-all.
+  - Also fixed: the M4 test `TestUserIndexDropsExpiredMembers` failed because the Docker Redis clock runs about 1 s off the host clock, more than the 200 ms its entries live. It now takes its times from Redis `TIME`.
+  - Checks: `go test -race` green in all three modules; golangci-lint, gosec and govulncheck report 0 in each.

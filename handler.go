@@ -97,12 +97,8 @@ func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ErrInvalidEmail):
 		status, code, reason = http.StatusBadRequest, "invalid_email", "invalid_email"
-	case errors.Is(err, ErrPasswordTooShort):
-		status, code, reason = http.StatusBadRequest, "password_too_short", "weak_password"
-	case errors.Is(err, ErrPasswordTooLong):
-		status, code, reason = http.StatusBadRequest, "password_too_long", "weak_password"
-	case errors.Is(err, ErrPasswordRejected):
-		status, code, reason = http.StatusBadRequest, "password_rejected", "weak_password"
+	case passwordErrorCode(err) != "":
+		status, code, reason = http.StatusBadRequest, passwordErrorCode(err), "weak_password"
 	case errors.Is(err, ErrEmailTaken):
 		status, code, reason = http.StatusConflict, "email_taken", "email_taken"
 	default:
@@ -260,23 +256,29 @@ func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (a *Auth) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
 	id, _ := FromContext(r.Context())
-	ctx := r.Context()
-	if a.strategy == StrategyJWT {
-		if err := a.tokens.RevokeAllForUser(ctx, id.UserID, a.now()); err != nil {
-			a.internalError(w, r, "revoke refresh tokens", err)
-			return
-		}
-		a.audit(r, EventLogout, OutcomeSuccess, id.UserID, "scope", "all")
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err := a.sessions.DeleteAllForUser(ctx, id.UserID); err != nil {
-		a.internalError(w, r, "delete sessions", err)
+	if err := a.endAllForUser(r.Context(), id.UserID); err != nil {
+		a.internalError(w, r, "logout all", err)
 		return
 	}
 	a.audit(r, EventLogout, OutcomeSuccess, id.UserID, "scope", "all")
-	http.SetCookie(w, a.sessionCookie("", time.Unix(0, 0), -1))
+	if a.strategy == StrategyCookie {
+		http.SetCookie(w, a.sessionCookie("", time.Unix(0, 0), -1))
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// passwordErrorCode is the API error code for a password the policy or
+// the hasher rejects, or "" for any other error.
+func passwordErrorCode(err error) string {
+	switch {
+	case errors.Is(err, ErrPasswordTooShort):
+		return "password_too_short"
+	case errors.Is(err, ErrPasswordTooLong):
+		return "password_too_long"
+	case errors.Is(err, ErrPasswordRejected):
+		return "password_rejected"
+	}
+	return ""
 }
 
 func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {

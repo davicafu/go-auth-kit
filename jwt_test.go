@@ -252,7 +252,11 @@ func TestJWT_LogoutAllRevokesEveryRefreshToken(t *testing.T) {
 	_, phone := e.loginJWT(t, "ada@example.com")
 	_, bob := e.loginJWT(t, "bob@example.com")
 
-	wantStatus(t, e.do(t, "POST", "/auth/logout-all", nil, withBearer(access)), http.StatusNoContent)
+	w := e.do(t, "POST", "/auth/logout-all", nil, withBearer(access))
+	wantStatus(t, w, http.StatusNoContent)
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatalf("JWT logout-all set cookies: %v", w.Result().Cookies())
+	}
 	for _, tok := range []string{laptop, phone} {
 		wantStatus(t, e.do(t, "POST", "/auth/refresh", map[string]string{"refresh_token": tok}), http.StatusUnauthorized)
 	}

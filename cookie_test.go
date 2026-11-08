@@ -195,7 +195,11 @@ func TestCookie_LogoutAllInvalidatesEverySession(t *testing.T) {
 	phone := e.loginCookie(t, "ada@example.com")
 	bob := e.loginCookie(t, "bob@example.com")
 
-	wantStatus(t, e.do(t, "POST", "/auth/logout-all", nil, withCookie(laptop)), http.StatusNoContent)
+	w := e.do(t, "POST", "/auth/logout-all", nil, withCookie(laptop))
+	wantStatus(t, w, http.StatusNoContent)
+	if c := sessionCookie(t, w); c.Value != "" || c.MaxAge >= 0 {
+		t.Fatalf("cookie not cleared: %+v", c)
+	}
 
 	wantStatus(t, e.do(t, "GET", "/app", nil, withCookie(laptop)), http.StatusUnauthorized)
 	wantStatus(t, e.do(t, "GET", "/app", nil, withCookie(phone)), http.StatusUnauthorized)

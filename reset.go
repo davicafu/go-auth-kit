@@ -25,7 +25,7 @@ func (a *Auth) RequestPasswordReset(ctx context.Context, email string) error {
 // token usable. On success every other reset token of the user is
 // deleted and every session and refresh token is ended (FR-28). It
 // returns ErrInvalidToken for an unknown, used or expired token or a
-// disabled account.
+// disabled account. Any pending magic link of the user is deleted too.
 func (a *Auth) ResetPassword(ctx context.Context, token, password string) error {
 	_, err := a.resetPassword(ctx, token, password)
 	return err
@@ -88,24 +88,52 @@ func (a *Auth) resetPassword(ctx context.Context, token, password string) (strin
 	if err := a.validatePassword(ctx, password); err != nil {
 		return "", err
 	}
+	// Hashing before the token is used means a password the hasher
+	// rejects (too long) leaves the link usable, like any weak password.
+	hash, err := a.hasher.Hash(ctx, password)
+	if err != nil {
+		return "", fmt.Errorf("goauth: hash password: %w", err)
+	}
 	u, err := a.consumeLink(ctx, token, PurposePasswordReset)
 	if err != nil {
 		return "", err
 	}
-	hash, err := a.hasher.Hash(ctx, password)
-	if err != nil {
-		return u.ID, fmt.Errorf("goauth: hash password: %w", err)
+	// Sessions end before the password changes: if ending them fails, the
+	// account keeps its old password rather than a new password with the
+	// old sessions still alive. They end again afterwards, for any session
+	// opened with the old password in between.
+	if err := a.endAllForUser(ctx, u.ID); err != nil {
+		return u.ID, err
 	}
-	if err := a.users.UpdatePasswordHash(ctx, u.ID, u.PasswordHash, hash, a.now()); err != nil {
+	if err := a.replacePasswordHash(ctx, u, hash); err != nil {
 		return u.ID, fmt.Errorf("goauth: store password: %w", err)
 	}
-	if err := a.oneTime.DeleteAllForUser(ctx, u.ID, PurposePasswordReset); err != nil {
-		return u.ID, fmt.Errorf("goauth: delete reset tokens: %w", err)
+	// Every pending link ends too: a magic link would still sign in.
+	for _, purpose := range []string{PurposePasswordReset, PurposeMagicLink} {
+		if err := a.oneTime.DeleteAllForUser(ctx, u.ID, purpose); err != nil {
+			return u.ID, fmt.Errorf("goauth: delete %s tokens: %w", purpose, err)
+		}
 	}
 	if err := a.endAllForUser(ctx, u.ID); err != nil {
 		return u.ID, err
 	}
 	return u.ID, nil
+}
+
+// replacePasswordHash stores hash whatever the current one is. The store
+// only offers compare-and-swap, so a concurrent change (a rehash during a
+// login) is retried with the reloaded hash.
+func (a *Auth) replacePasswordHash(ctx context.Context, u User, hash string) error {
+	for range 3 {
+		err := a.users.UpdatePasswordHash(ctx, u.ID, u.PasswordHash, hash, a.now())
+		if !errors.Is(err, ErrPasswordHashChanged) {
+			return err
+		}
+		if u, err = a.users.GetByID(ctx, u.ID); err != nil {
+			return err
+		}
+	}
+	return ErrPasswordHashChanged
 }
 
 // endAllForUser ends every session or refresh token of the user.
@@ -181,12 +209,8 @@ func (a *Auth) handleReset(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrInvalidToken):
 		a.audit(r, EventResetCompleted, OutcomeFailure, "", "reason", "invalid_token")
 		writeError(w, http.StatusBadRequest, "invalid_token")
-	case errors.Is(err, ErrPasswordTooShort):
-		writeError(w, http.StatusBadRequest, "password_too_short")
-	case errors.Is(err, ErrPasswordTooLong):
-		writeError(w, http.StatusBadRequest, "password_too_long")
-	case errors.Is(err, ErrPasswordRejected):
-		writeError(w, http.StatusBadRequest, "password_rejected")
+	case passwordErrorCode(err) != "":
+		writeError(w, http.StatusBadRequest, passwordErrorCode(err))
 	default:
 		a.internalError(w, r, "reset password", err)
 	}

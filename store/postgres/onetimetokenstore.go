@@ -11,9 +11,9 @@ import (
 )
 
 // OneTimeTokenStore is a goauth.OneTimeTokenStore on the
-// goauth_one_time_tokens table (migration 0002). Used and wrong-flow
-// tokens are deleted on use; expired, unused ones are kept until the
-// cleanup statement in the README removes them.
+// goauth_one_time_tokens table (migration 0002). A used token is deleted;
+// a token presented to the wrong flow is left in place; expired, unused
+// ones are kept until the cleanup statement in the README removes them.
 type OneTimeTokenStore struct{ db *sql.DB }
 
 var _ goauth.OneTimeTokenStore = (*OneTimeTokenStore)(nil)

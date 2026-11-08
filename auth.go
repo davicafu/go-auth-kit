@@ -135,7 +135,7 @@ type Auth struct {
 	mailer     Mailer
 	oneTime    OneTimeTokenStore
 	sendSlots  chan struct{}
-	background sync.WaitGroup
+	background backgroundWork
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie

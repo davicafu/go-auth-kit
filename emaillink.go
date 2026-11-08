@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -117,10 +118,16 @@ func (a *Auth) configureEmailLinks(cfg Config) error {
 	return nil
 }
 
+// backgroundSendTimeout bounds one background send (lookup, token, Mailer),
+// so a hung Mailer or store cannot hold a slot forever.
+const backgroundSendTimeout = 30 * time.Second
+
 // inBackground runs fn after the response, so its duration (a store
 // write, an email) does not reveal whether an account exists. At most
 // maxBackgroundSends run at once; beyond that the work is dropped and
-// logged rather than queued without bound.
+// logged rather than queued without bound. fn gets a context that keeps
+// r's values, ignores its cancellation and ends after
+// backgroundSendTimeout. A panic in fn is logged, not propagated.
 func (a *Auth) inBackground(r *http.Request, what string, fn func(ctx context.Context)) {
 	select {
 	case a.sendSlots <- struct{}{}:
@@ -128,24 +135,68 @@ func (a *Auth) inBackground(r *http.Request, what string, fn func(ctx context.Co
 		a.logger.WarnContext(r.Context(), "goauth: too many emails in flight, request dropped", "flow", what)
 		return
 	}
-	a.background.Add(1)
-	ctx := context.WithoutCancel(r.Context())
+	a.background.start()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), backgroundSendTimeout)
 	go func() {
-		defer func() { <-a.sendSlots; a.background.Done() }()
+		defer func() {
+			if p := recover(); p != nil {
+				a.logger.ErrorContext(ctx, "goauth: panic in background send", "flow", what, "panic", fmt.Sprint(p))
+			}
+			cancel()
+			<-a.sendSlots
+			a.background.done()
+		}()
 		fn(ctx)
 	}()
 }
 
 // Flush waits until the emails being sent in the background are done, or
 // ctx ends. Call it during graceful shutdown, after the HTTP server has
-// stopped accepting requests.
+// stopped accepting requests. It is safe to call while requests are still
+// served; sends started after the wait began may not be waited for.
 func (a *Auth) Flush(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() { a.background.Wait(); close(done) }()
 	select {
-	case <-done:
+	case <-a.background.idle():
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// backgroundWork counts running background sends. Unlike sync.WaitGroup,
+// starting work while someone waits is allowed.
+type backgroundWork struct {
+	mu      sync.Mutex
+	running int
+	idleCh  chan struct{} // closed when running drops to zero
+}
+
+func (b *backgroundWork) start() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running == 0 {
+		b.idleCh = make(chan struct{})
+	}
+	b.running++
+}
+
+func (b *backgroundWork) done() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.running--
+	if b.running == 0 {
+		close(b.idleCh)
+	}
+}
+
+// idle returns a channel that is closed once no work is running.
+func (b *backgroundWork) idle() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running == 0 {
+		closed := make(chan struct{})
+		close(closed)
+		return closed
+	}
+	return b.idleCh
 }

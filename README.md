@@ -158,8 +158,8 @@ goauth.Config{
 | `POST /magic-link/verify` | `{"token"}` | signs in like `/login`; `400 invalid_token` |
 
 - **The link opens your page, not goauth.** goauth adds `?token=...` to the configured `URL`; your page reads it and POSTs it to goauth. A token is never used up by a `GET`, because mail scanners and link previews open links on their own.
-- **Same answer for every email.** The lookup and the email happen in the background after the `202`, so neither the answer nor its timing shows whether an account exists. Only existing, enabled accounts get an email; magic links do not create accounts. Up to 16 emails are sent at once; beyond that a request is dropped and logged. Call `a.Flush(ctx)` on shutdown, after stopping the HTTP server, so pending emails finish.
-- **A reset** checks the new password first (a weak one does not use up the link), then invalidates the user's other reset links and ends every session or refresh token. It does not sign the user in.
+- **Same answer for every email.** The lookup and the email happen in the background after the `202`, so neither the answer nor its timing shows whether an account exists. Only existing, enabled accounts get an email; magic links do not create accounts. Up to 16 emails are sent at once; beyond that a request is dropped and logged. Each send has 30 seconds (the `Mailer` gets a context with that deadline), and a panic in the `Mailer` is logged instead of crashing the process. Call `a.Flush(ctx)` on shutdown, after stopping the HTTP server, so pending emails finish.
+- **A reset** checks the new password first (a weak one does not use up the link), then ends every session or refresh token, stores the new password and invalidates the user's other reset links and pending magic links. Sessions end before the password changes, so a failure never leaves the new password with the old sessions alive. It does not sign the user in.
 - `e.URL` contains the token: do not log it.
 - For your own flow, use `a.RequestPasswordReset`, `a.ResetPassword`, `a.RequestMagicLink` and `a.VerifyMagicLink`, which run synchronously and return errors.
 
