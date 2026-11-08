@@ -127,7 +127,9 @@ func TestUserIndexDropsExpiredMembers(t *testing.T) {
 	ctx := context.Background()
 	c, prefix := newClient(t)
 	tokens := redis.NewRefreshTokenStore(c, redis.WithKeyPrefix(prefix))
-	now := time.Now()
+	// Times come from the Redis clock: a container's clock can be off the
+	// host's by more than the 200ms these entries live.
+	now := redisNow(t, c)
 	// A long-lived token keeps the index alive past the short ones.
 	if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: "long", UserID: "u1", CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour)}); err != nil {
@@ -140,7 +142,7 @@ func TestUserIndexDropsExpiredMembers(t *testing.T) {
 		}
 	}
 	time.Sleep(400 * time.Millisecond)
-	now = time.Now()
+	now = redisNow(t, c)
 	if err := tokens.Create(ctx, goauth.RefreshToken{IDHash: "new", UserID: "u1", CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
@@ -244,4 +246,13 @@ func TestRateLimiterAcceptsClusterClient(*testing.T) {
 	c := goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: []string{"127.0.0.1:1"}})
 	defer func() { _ = c.Close() }()
 	redis.NewRateLimiter(c)
+}
+
+func redisNow(t *testing.T, c goredis.UniversalClient) time.Time {
+	t.Helper()
+	now, err := c.Time(context.Background()).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return now
 }
