@@ -51,4 +51,12 @@ var (
 	// ErrUserNotFound is returned by UserStore implementations when no
 	// user matches. Login never returns it to callers.
 	ErrUserNotFound = errors.New("goauth: user not found")
+
+	// ErrIdentityNotFound is returned by OAuthIdentityStore.Get when no
+	// identity matches.
+	ErrIdentityNotFound = errors.New("goauth: oauth identity not found")
+
+	// ErrIdentityTaken reports that the provider account is already linked
+	// to a user.
+	ErrIdentityTaken = errors.New("goauth: oauth identity already linked")
 )

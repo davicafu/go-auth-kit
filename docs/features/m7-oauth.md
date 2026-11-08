@@ -1,0 +1,118 @@
+# M7 OAuth
+
+Objective: opt-in sign-in with GitHub and Google through a provider interface, using the authorization code flow with `state` and PKCE (PRODUCT_SPEC.md §6.6, D17, M7).
+Branch: `feat/m7-oauth` (from `feat/m6-email-tokens`). Test runner: `go test -race ./...` in each module, with Postgres from `compose.yaml`. Delivery: local commits only, no push.
+
+## Scope
+
+In scope:
+
+- The `OAuthProvider` port, plus GitHub and Google adapters in a new package `goauth/oauth`, built on `golang.org/x/oauth2` v0.37.0.
+- The `OAuthIdentityStore` port, with memory and Postgres adapters (migration `0003`) and a `storetest` contract suite.
+- Sign-in, sign-up and explicit linking through OAuth, for both strategies.
+- A rate limit and audit events for OAuth.
+
+Non-goals:
+
+- Unlinking a provider and listing linked providers (later).
+- Automatic linking by email (see G4).
+- A Redis identity store. Identities are durable data, like users, and Redis holds only short-lived data.
+- Providers beyond GitHub and Google. The interface allows adding them (FR-21).
+- OpenID Connect `id_token` verification. Google's profile is read from its userinfo endpoint over TLS with the access token.
+- External-identity mode (FR-14).
+
+## Specs
+
+- S1 (FR-20) "Authorization Code flow with `state` and PKCE."
+- S2 (FR-21) "Provider interface so new providers can be added without changing the core."
+- S3 (FR-22) "Identities are stored as `(provider, provider_user_id)` linked to a user."
+- S4 (FR-23) "Account linking by email is only allowed when the provider asserts the email is verified."
+- S5 (FR-24) "On success, the module issues a session or tokens according to the configured strategy."
+- S6 (FR-30, FR-35, FR-37) The OAuth callback is rate limited. Events include `oauth.login` and `oauth.link`. OAuth codes are never logged.
+- S7 (D17) User, 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). A method that is not configured has no endpoints.
+
+## Decisions (approved 2026-11-08)
+
+### Provider interface
+
+- G1. `OAuthProvider` port:
+  - `Name() string`: the URL segment, `[a-z0-9-]+`, for example `github`.
+  - `AuthCodeURL(state, codeChallenge, redirectURI string) string`.
+  - `Exchange(ctx, code, codeVerifier, redirectURI string) (OAuthProfile, error)`.
+  - `OAuthProfile` holds `Subject`, `Email` and `EmailVerified`.
+  - Adapters: `oauth.GitHub(clientID, clientSecret)` with scope `user:email`, which reads `/user` and `/user/emails`, taking the primary verified email. `oauth.Google(clientID, clientSecret)` with scopes `openid email`, which reads the userinfo endpoint (`sub`, `email`, `email_verified`).
+  - Both send S256 PKCE. The code challenge is computed by the core, so a new provider cannot forget it.
+  - Endpoints can be overridden only in tests, with real ones by default.
+  - Assumption to verify in T3: GitHub accepts PKCE on OAuth apps.
+
+### Configuration
+
+- G2. `Config.OAuth`:
+  - `CallbackURL`: the public base of goauth's routes, for example `https://api.example.com/auth`. Each provider's callback is `<CallbackURL>/oauth/<name>/callback`, which must be registered with the provider.
+  - `RedirectURL`: the app page the browser lands on afterwards.
+  - `Providers []OAuthProvider`.
+  - Both URLs must be https, with http allowed only for localhost (same rule as M6). OAuth requires `Config.OneTimeTokens` and `Config.OAuthIdentities`.
+  - With no providers, OAuth has no endpoints.
+
+### Flow and state
+
+- G3. Flow and state:
+  - **Login start.** `GET /oauth/{provider}/login` creates a random `state`, stored hashed as a one-time token with purpose `oauth_state`, for 10 minutes. It creates a PKCE verifier and sets it in an HttpOnly, Secure, SameSite=Lax cookie scoped to `/oauth/`, for 10 minutes. It then redirects (302) to the provider.
+  - **Callback.** `GET /oauth/{provider}/callback` consumes the `state`. It is single-use, and an unknown, expired or wrong-provider `state` is rejected. It then exchanges the `code` using the cookie's verifier and clears the cookie.
+  - **Browser binding.** A callback opened in another browser has no cookie, so it fails. Neither the `state` nor the `code` is ever logged.
+  - **Linking.** `POST /oauth/{provider}/link`, while signed in with either strategy, stores the `state` with the signed-in user's ID and returns `{"url": ...}` instead of redirecting. That way a JWT client can start it too.
+- G4. Account matching on callback. Recommendation: no automatic linking by email.
+  - A known `(provider, subject)` signs in its user. A disabled account fails with `account_disabled`.
+  - An unknown identity whose verified email belongs to no account creates the account with no password, plus the identity: this is sign-up (S4).
+  - An unknown identity whose email already has an account fails with `account_exists`. The user signs in some other way and links the provider explicitly (G3).
+  - Reason: goauth does not verify emails at password registration. If goauth linked automatically by verified email, an attacker could register the victim's email with a password first, then still log in with that password after the victim's first Google login: account pre-hijacking.
+  - An unverified or missing email fails with `email_unverified`.
+  - Linking an identity that already belongs to another user fails with `identity_taken`.
+- G5. Delivering the result. The callback is a browser navigation, so it always ends with a 302 to `RedirectURL`:
+  - **Cookie strategy:** sets the session cookie, then redirects.
+  - **JWT strategy:** redirects to `RedirectURL#code=<code>`, a one-time token with purpose `oauth_exchange`, valid for 60 seconds. The app reads it from the fragment, which is never sent to servers, and then calls `POST /oauth/exchange {code}` to get the token pair.
+  - **Linking:** redirects to `RedirectURL?linked=<provider>`.
+  - **Errors:** redirect to `RedirectURL?error=<code>`. Codes: `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `identity_taken`, `account_disabled` and `provider_error`.
+- G6. Accounts with no password. Accounts created through OAuth store an empty password hash.
+  - Password login fails for them like a wrong password, including the timing, and without the "unusable password hash" warning.
+  - They can set a password through password reset (M6) when it is enabled.
+
+### Stores, limits and events
+
+- G7. `OAuthIdentityStore`:
+  - `Create(ctx, OAuthIdentity) error` returns `ErrIdentityTaken` for a duplicate `(provider, subject)`.
+  - `Get(ctx, provider, subject) (OAuthIdentity, error)` returns `ErrIdentityNotFound` when there is none.
+  - `OAuthIdentity` holds `Provider`, `Subject`, `UserID` and `CreatedAt`.
+  - Postgres: migration `0003`, table `goauth_oauth_identities`, primary key `(provider, subject)`, with an index on `user_id`.
+  - Sign-up creates the user, then the identity. If the identity insert fails, the user is left with no way in. This is reported as `provider_error` and logged; a retry signs in through the email match, which then fails with `account_exists`. Accepted, as there is no cross-store transaction.
+- G8. Rate limit: `RateLimits.OAuthPerIP` defaults to 14 per minute. It covers `/login`, `/link`, `/callback` and `/exchange` together.
+- G9. Events. The existing events carry the method, as with magic links:
+  - Sign-in: `login.success` / `login.failure` with `method: oauth` and `provider`.
+  - Sign-up: `register` with `method: oauth`.
+  - Linking: `oauth.link`, with outcome `success` or `failure`.
+  - FR-35's `oauth.login` is not emitted separately, because it would duplicate `login.success`.
+
+## Seams under test
+
+| Seam | Catches | Misses |
+|------|---------|--------|
+| `storetest.TestOAuthIdentityStore` against memory and Postgres | Duplicate identity, lookup, isolation between providers | — |
+| `a.Handler()` via `httptest`, with a fake `OAuthProvider` and both strategies | State single use, expiry and wrong provider, missing verifier cookie, PKCE challenge sent, each G4 outcome, the cookie and JWT results, the exchange code used once and expiring, linking, the rate limit, events, endpoints absent when off | Real provider behaviour |
+| `oauth.GitHub` / `oauth.Google` against `httptest` servers that mimic their endpoints | Request shape (PKCE and scopes), choosing the primary verified email, `email_verified`, error statuses | Real provider changes |
+| `goauth.New` | Bad URLs, duplicate or invalid provider names, missing stores | — |
+| Leak guard (E10), extended | `state`, `code`, verifier and exchange code never appear in events or logs | — |
+
+## Tasks
+
+- [x] T1 S3: `OAuthIdentityStore` port, contract suite, memory store.
+- [ ] T2 S1 S2 S4 S5 S6 S7: core flow (config, start, callback, linking, exchange), G6, limit, events. Tested against a fake provider.
+- [ ] T3 S2: `oauth.GitHub` and `oauth.Google` adapters (dependency `golang.org/x/oauth2`).
+- [ ] T4 S3: Postgres `OAuthIdentityStore`, migration `0003`.
+- [ ] T5: README, example, leak guard extension, PRODUCT_SPEC updates (open question on linking, FR-35 note).
+
+## Log
+
+- L1 (2026-11-08) User, after M6 and the review fixes, on starting M7: "dale".
+- L2 (2026-11-08) Route: all tasks inline. One dependent chain (port, flow, adapters, store), no writer trigger. `golang.org/x/oauth2` latest is v0.37.0 (2026-08-25, go 1.26.0).
+- L3 (2026-11-08) User approved G1–G9 and the seams, including no automatic linking by email: "si, se garantiza la seguridad siempre en un modulo como este".
+- L4 (2026-11-08) T1: RED (`undefined: goauth.OAuthIdentityStore`) → GREEN. New errors `ErrIdentityNotFound` and `ErrIdentityTaken`. Mutations killed (memory): a duplicate overwrites, provider ignored on create, provider ignored on get.
