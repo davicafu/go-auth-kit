@@ -8,3 +8,5 @@ require (
 )
 
 require github.com/golang-jwt/jwt/v5 v5.3.1
+
+require golang.org/x/oauth2 v0.37.0

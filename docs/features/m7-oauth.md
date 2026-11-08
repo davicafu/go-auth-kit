@@ -43,7 +43,7 @@ Non-goals:
   - Adapters: `oauth.GitHub(clientID, clientSecret)` with scope `user:email`, which reads `/user` and `/user/emails`, taking the primary verified email. `oauth.Google(clientID, clientSecret)` with scopes `openid email`, which reads the userinfo endpoint (`sub`, `email`, `email_verified`).
   - Both send S256 PKCE. The code challenge is computed by the core, so a new provider cannot forget it.
   - Endpoints can be overridden only in tests, with real ones by default.
-  - Assumption to verify in T3: GitHub accepts PKCE on OAuth apps.
+  - Verified in T3: GitHub has supported PKCE (S256) on OAuth apps since 2025-07-14 (https://github.blog/changelog/2025-07-14-pkce-support-for-oauth-and-github-app-authentication/).
 
 ### Configuration
 
@@ -108,7 +108,7 @@ Non-goals:
 
 - [x] T1 S3: `OAuthIdentityStore` port, contract suite, memory store.
 - [x] T2 S1 S2 S4 S5 S6 S7: core flow (config, start, callback, linking, exchange), G6, limit, events. Tested against a fake provider.
-- [ ] T3 S2: `oauth.GitHub` and `oauth.Google` adapters (dependency `golang.org/x/oauth2`).
+- [x] T3 S2: `oauth.GitHub` and `oauth.Google` adapters (dependency `golang.org/x/oauth2`).
 - [ ] T4 S3: Postgres `OAuthIdentityStore`, migration `0003`.
 - [ ] T5: README, example, leak guard extension, PRODUCT_SPEC updates (open question on linking, FR-35 note).
 
@@ -127,3 +127,9 @@ Non-goals:
   - G6: an empty password hash fails login without the "unusable hash" warning.
   - Sign-up relies on `UserStore.Create` returning `ErrEmailTaken` instead of looking the email up first. This is simpler and safe under concurrency (an equivalent mutation showed the lookup was redundant).
   - Mutations killed: the challenge encoding, a purpose shared by every provider, the error parameter ignored, a missing cookie not checked, an empty subject accepted, an unverified email accepted, a taken identity ignored, a disabled user signing in (callback and exchange), the state and exchange TTLs, the cookie not cleared, not Secure or not HttpOnly, the link user dropped, the empty-hash warning, an email that is taken signing in, and the three config checks.
+- L7 (2026-11-08) T3: RED (`undefined: provider`) → GREEN. Package `goauth/oauth` with `GitHub` and `Google`.
+  - Endpoints are written out literally, because `golang.org/x/oauth2/google` would pull in `cloud.google.com/go/compute/metadata`.
+  - HTTP client timeout is 10 s. API responses are read up to 1 MiB.
+  - GitHub uses the primary email, with its `verified` flag.
+  - Tests use `httptest` servers that check the code, verifier, redirect URI and client credentials.
+  - Mutations killed: the `plain` method, no verifier, no redirect URI on exchange, the first verified email instead of the primary one, the HTTP status ignored, an empty subject, a zero GitHub ID, `email_verified` forced on, the wrong GitHub scope.
