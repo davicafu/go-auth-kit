@@ -35,6 +35,18 @@ func (s *OAuthIdentityStore) Create(_ context.Context, i goauth.OAuthIdentity) e
 	return nil
 }
 
+// DeleteAllForUser implements goauth.OAuthIdentityStore.
+func (s *OAuthIdentityStore) DeleteAllForUser(_ context.Context, userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, i := range s.identities {
+		if i.UserID == userID {
+			delete(s.identities, k)
+		}
+	}
+	return nil
+}
+
 // Get implements goauth.OAuthIdentityStore.
 func (s *OAuthIdentityStore) Get(_ context.Context, provider, subject string) (goauth.OAuthIdentity, error) {
 	s.mu.Lock()

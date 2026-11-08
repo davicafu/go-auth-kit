@@ -145,7 +145,10 @@ func TestNoOAuthSecretsInAuditEventsOrLogs(t *testing.T) {
 			lw := e.do(t, "POST", "/auth/oauth/fake/link", nil, cred)
 			linkPath := strings.TrimPrefix(decode(t, lw)["url"].(string), "https://api.example.com")
 			secrets = append(secrets, strings.TrimPrefix(linkPath, "/auth/oauth/fake/login?link="))
-			run(linkPath, verified("43", "ada.work@example.com"))
+			frag, _ := url.ParseQuery(landing(t, run(linkPath, verified("43", "ada.work@example.com"))).Fragment)
+			secrets = append(secrets, frag.Get("link_code"))
+			e.completeLink(t, frag.Get("link_code"), cred)
+			e.completeLink(t, frag.Get("link_code"), cred)
 			e.do(t, "GET", linkPath, nil)
 
 			e.register(t, "bob@example.com")

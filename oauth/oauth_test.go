@@ -162,16 +162,38 @@ func TestExchangeErrors(t *testing.T) {
 	}
 }
 
-// A profile without a subject is an error, not an empty identity.
+// A GitHub user without an ID is an error. A Google profile without a
+// subject passes through: goauth rejects it for every provider.
 func TestMissingSubject(t *testing.T) {
-	g := Google("id", "secret")
-	pointAt(g, fakeServer(t, map[string]any{"/v1/userinfo": map[string]any{"email": "a@example.com"}}))
-	if _, err := g.Exchange(context.Background(), "the-code", "the-verifier", redirectURI); err == nil {
-		t.Error("google: missing sub accepted")
-	}
 	gh := GitHub("id", "secret")
 	pointAt(gh, fakeServer(t, map[string]any{"/user": map[string]any{"login": "ada"}, "/user/emails": []any{}}))
 	if _, err := gh.Exchange(context.Background(), "the-code", "the-verifier", redirectURI); err == nil {
 		t.Error("github: missing id accepted")
+	}
+}
+
+// GitHub requests carry its API version headers.
+func TestGitHubHeaders(t *testing.T) {
+	p := GitHub("id", "secret")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"at","token_type":"bearer"}`))
+			return
+		}
+		if r.Header.Get("Accept") != "application/vnd.github+json" || r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" {
+			http.Error(w, "headers", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/user" {
+			_, _ = w.Write([]byte(`{"id":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(srv.Close)
+	pointAt(p, srv)
+	if _, err := p.Exchange(context.Background(), "c", "v", redirectURI); err != nil {
+		t.Fatal(err)
 	}
 }

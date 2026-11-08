@@ -45,10 +45,12 @@ type OAuthConfig struct {
 	// the provider. It must be https, or http only for localhost.
 	CallbackURL string
 	// RedirectURL is the application page the browser lands on after the
-	// flow, with "?error=<code>" on failure and "?linked=<provider>" after
-	// linking. Under StrategyJWT a sign-in lands with
-	// "#code=<code>&provider=<name>", to be POSTed to
-	// /oauth/<name>/exchange. It must be https, or http only for localhost.
+	// flow, with "?error=<code>" on failure. Under StrategyJWT a sign-in
+	// lands with "#code=<code>&provider=<name>", to be POSTed to
+	// /oauth/<name>/exchange. A link lands with
+	// "#link_code=<code>&provider=<name>", to be POSTed, signed in as the
+	// user who started it, to /oauth/<name>/link/complete. It must be
+	// https, or http only for localhost.
 	RedirectURL string
 	Providers   []OAuthProvider
 }
@@ -197,7 +199,7 @@ func (a *Auth) serverError(w http.ResponseWriter, r *http.Request, at oauthAttem
 // starts linking the provider to the ticket's user.
 func (a *Auth) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	at, ok := a.provider(w, r)
-	if !ok || !a.allow(w, r, "oauth", "ip", a.rateLimitIP(r), a.limits.OAuthPerIP) {
+	if !ok || !a.allowNavigation(w, r) {
 		return
 	}
 	ctx := r.Context()
@@ -230,12 +232,15 @@ func (a *Auth) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 
 func (a *Auth) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	at, ok := a.provider(w, r)
-	if !ok || !a.allow(w, r, "oauth", "ip", a.rateLimitIP(r), a.limits.OAuthPerIP) {
+	if !ok {
+		return
+	}
+	http.SetCookie(w, a.oauthCookie("", -1))
+	if !a.allowNavigation(w, r) {
 		return
 	}
 	ctx := r.Context()
 	q := r.URL.Query()
-	http.SetCookie(w, a.oauthCookie("", -1))
 
 	state := q.Get("state")
 	if state == "" {
@@ -273,40 +278,103 @@ func (a *Auth) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if at.linkUser != "" {
-		a.completeLink(w, r, at, profile)
+		a.pendLink(w, r, at, profile)
 		return
 	}
 	a.completeSignIn(w, r, at, profile)
 }
 
-// completeLink links the provider account to the user who started the
-// link. A provider account linked to someone else is refused.
-func (a *Auth) completeLink(w http.ResponseWriter, r *http.Request, at oauthAttempt, profile OAuthProfile) {
+// allowNavigation applies OAuthPerIP to a browser navigation, which lands
+// on RedirectURL with ?error=rate_limited rather than a JSON 429.
+func (a *Auth) allowNavigation(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := a.checkLimit(r, "oauth", "ip", a.rateLimitIP(r), a.limits.OAuthPerIP); ok {
+		return true
+	}
+	a.land(w, r, url.Values{"error": {"rate_limited"}}, nil)
+	return false
+}
+
+// pendLink ends a link flow at the callback. The browser that reached the
+// callback may not belong to the user who started the link (a link URL
+// can be sent to anyone), so the link is not stored here. The browser
+// lands with a short-lived link code, which only that user can complete
+// at /oauth/{provider}/link/complete.
+//
+// The code is "<base64url(subject)>.<random>" and its purpose includes the
+// subject, so the subject travels with the code yet cannot be changed.
+func (a *Auth) pendLink(w http.ResponseWriter, r *http.Request, at oauthAttempt, profile OAuthProfile) {
+	code := base64.RawURLEncoding.EncodeToString([]byte(profile.Subject)) + "." + newOpaqueToken()
+	now := a.now()
+	err := a.oneTime.Create(r.Context(), OneTimeToken{
+		IDHash: hashToken(code), Purpose: linkPurpose(at.name, profile.Subject), UserID: at.linkUser,
+		CreatedAt: now, ExpiresAt: now.Add(oauthExchangeTTL),
+	})
+	if err != nil {
+		a.serverError(w, r, at, "store link code", err)
+		return
+	}
+	a.land(w, r, nil, url.Values{"link_code": {code}, "provider": {at.name}})
+}
+
+func linkPurpose(provider, subject string) string {
+	return oauthPurpose("oauth_link_code", provider) + ":" + subject
+}
+
+// handleOAuthLinkComplete stores a pending link, only for the signed-in
+// user who started it.
+func (a *Auth) handleOAuthLinkComplete(w http.ResponseWriter, r *http.Request) {
+	at, ok := a.provider(w, r)
+	if !ok || !a.allow(w, r, "oauth", "ip", a.rateLimitIP(r), a.limits.OAuthPerIP) {
+		return
+	}
+	var req codeRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	id, _ := FromContext(r.Context())
+	refuse := func(status int, reason string) {
+		a.audit(r, EventOAuthLink, OutcomeFailure, id.UserID, "provider", at.name, "reason", reason)
+		writeError(w, status, reason)
+	}
 	ctx := r.Context()
-	u, err := a.users.GetByID(ctx, at.linkUser)
-	if errors.Is(err, ErrUserNotFound) || (err == nil && u.Disabled()) {
-		a.fail(w, r, at, "account_disabled")
+	encoded, _, found := strings.Cut(req.Code, ".")
+	subject, err := base64.RawURLEncoding.DecodeString(encoded)
+	if !found || err != nil || len(subject) == 0 {
+		refuse(http.StatusBadRequest, "invalid_code")
+		return
+	}
+	t, err := a.oneTime.Consume(ctx, hashToken(req.Code), linkPurpose(at.name, string(subject)), a.now())
+	if errors.Is(err, ErrTokenNotFound) {
+		refuse(http.StatusBadRequest, "invalid_code")
 		return
 	}
 	if err != nil {
-		a.serverError(w, r, at, "load user", err)
+		a.internalError(w, r, "consume link code", err)
 		return
 	}
-	err = a.identities.Create(ctx, OAuthIdentity{Provider: at.name, Subject: profile.Subject, UserID: u.ID, CreatedAt: a.now()})
+	if t.UserID != id.UserID {
+		refuse(http.StatusForbidden, "link_mismatch")
+		return
+	}
+	err = a.identities.Create(ctx, OAuthIdentity{Provider: at.name, Subject: string(subject), UserID: id.UserID, CreatedAt: a.now()})
 	if errors.Is(err, ErrIdentityTaken) {
-		existing, gerr := a.identities.Get(ctx, at.name, profile.Subject)
-		if gerr != nil || existing.UserID != u.ID {
-			a.fail(w, r, at, "identity_taken")
+		existing, gerr := a.identities.Get(ctx, at.name, string(subject))
+		if gerr != nil {
+			a.internalError(w, r, "load identity", gerr)
+			return
+		}
+		if existing.UserID != id.UserID {
+			refuse(http.StatusConflict, "identity_taken")
 			return
 		}
 		err = nil // already linked to this user
 	}
 	if err != nil {
-		a.serverError(w, r, at, "store identity", err)
+		a.internalError(w, r, "store identity", err)
 		return
 	}
-	a.audit(r, EventOAuthLink, OutcomeSuccess, u.ID, "provider", at.name)
-	a.land(w, r, url.Values{"linked": {at.name}}, nil)
+	a.audit(r, EventOAuthLink, OutcomeSuccess, id.UserID, "provider", at.name)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // completeSignIn signs in the user of a known identity, or signs up a new
@@ -373,6 +441,7 @@ func (a *Auth) signUp(ctx context.Context, at oauthAttempt, profile OAuthProfile
 	}
 	email, err := normalizeEmail(profile.Email)
 	if err != nil {
+		a.logger.WarnContext(ctx, "goauth: oauth provider gave an unusable email", "provider", at.name, "err", err)
 		return User{}, "email_unverified", nil
 	}
 	now := a.now()

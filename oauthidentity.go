@@ -23,4 +23,6 @@ type OAuthIdentityStore interface {
 	// Get returns the identity with that provider and subject, or
 	// ErrIdentityNotFound.
 	Get(ctx context.Context, provider, subject string) (OAuthIdentity, error)
+	// DeleteAllForUser removes every identity linked to the user.
+	DeleteAllForUser(ctx context.Context, userID string) error
 }

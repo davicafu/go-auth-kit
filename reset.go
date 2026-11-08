@@ -114,6 +114,14 @@ func (a *Auth) resetPassword(ctx context.Context, token, password string) (strin
 			return u.ID, fmt.Errorf("goauth: delete %s tokens: %w", purpose, err)
 		}
 	}
+	// Provider accounts linked by whoever controlled the account before
+	// the reset (for example someone who registered this email first) lose
+	// access too; the owner can link their own again.
+	if a.identities != nil {
+		if err := a.identities.DeleteAllForUser(ctx, u.ID); err != nil {
+			return u.ID, fmt.Errorf("goauth: delete oauth identities: %w", err)
+		}
+	}
 	if err := a.endAllForUser(ctx, u.ID); err != nil {
 		return u.ID, err
 	}

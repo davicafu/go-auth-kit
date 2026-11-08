@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/oauth"
 	"github.com/davicafu/goauth/store/memory"
 )
 
@@ -92,30 +91,4 @@ func Example_emailLinks() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	_ = a.Flush(ctx)
-}
-
-// Example_oauth turns on sign-in with GitHub and Google. Register
-// https://api.example.com/auth/oauth/github/callback (and .../google/...)
-// with each provider. A "Sign in with GitHub" link points at
-// /auth/oauth/github/login; the browser ends on RedirectURL.
-func Example_oauth() {
-	a, err := goauth.New(goauth.Config{
-		Strategy:      goauth.StrategyCookie,
-		Users:         memory.NewUserStore(),
-		Sessions:      memory.NewSessionStore(),
-		OneTimeTokens: memory.NewOneTimeTokenStore(),
-		OAuth: goauth.OAuthConfig{
-			CallbackURL: "https://api.example.com/auth",
-			RedirectURL: "https://app.example.com/after-login",
-			Providers: []goauth.OAuthProvider{
-				oauth.GitHub("github-client-id", "github-client-secret"), // from your secret store
-				oauth.Google("google-client-id", "google-client-secret"),
-			},
-		},
-		OAuthIdentities: memory.NewOAuthIdentityStore(),
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	http.Handle("/auth/", http.StripPrefix("/auth", a.Handler()))
 }

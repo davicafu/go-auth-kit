@@ -353,37 +353,56 @@ func TestOAuth_ExchangeCode(t *testing.T) {
 	wantStatus(t, e.do(t, "POST", "/auth/oauth/fake/exchange", map[string]string{"code": c}), http.StatusOK)
 }
 
-// G3: a signed-in user links a provider, then signs in with it.
+// linkCode starts a link as cred's user, completes it at the provider
+// with profile in the browser that holds browserOpts, and returns the
+// link code the browser lands with.
+func (e *env) linkCode(t *testing.T, p *fakeProvider, cred reqOpt, profile goauth.OAuthProfile, browserOpts ...reqOpt) string {
+	t.Helper()
+	w := e.do(t, "POST", "/auth/oauth/"+p.name+"/link", nil, cred)
+	wantStatus(t, w, http.StatusOK)
+	linkURL := decode(t, w)["url"].(string)
+	if !strings.HasPrefix(linkURL, callbackBase+"/oauth/"+p.name+"/login?link=") {
+		t.Fatalf("link url = %q", linkURL)
+	}
+	f := e.startOAuth(t, strings.TrimPrefix(linkURL, "https://api.example.com"), browserOpts...)
+	code, state := p.authorize(t, f.authURL, profile)
+	u := landing(t, e.callback(t, p.name, url.Values{"code": {code}, "state": {state}}, append(browserOpts, withCookie(f.cookie))...))
+	frag, err := url.ParseQuery(u.Fragment)
+	if err != nil || u.RawQuery != "" || frag.Get("provider") != p.name || frag.Get("link_code") == "" {
+		t.Fatalf("link landing = %s", u)
+	}
+	return frag.Get("link_code")
+}
+
+func (e *env) completeLink(t *testing.T, code string, opts ...reqOpt) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.do(t, "POST", "/auth/oauth/fake/link/complete", map[string]string{"code": code}, opts...)
+}
+
+func (e *env) credFor(t *testing.T, strategy goauth.Strategy, email string) reqOpt {
+	t.Helper()
+	if strategy == goauth.StrategyJWT {
+		access, _ := e.loginJWT(t, email)
+		return withBearer(access)
+	}
+	return withCookie(e.loginCookie(t, email))
+}
+
+// G3: a signed-in user links a provider, completing the link as the same
+// user, then signs in with it.
 func TestOAuth_Link(t *testing.T) {
 	for name, strategy := range strategies {
 		t.Run(name, func(t *testing.T) {
 			e, p := oauthEnv(t, strategy)
 			ada := e.register(t, "ada@example.com")["user_id"].(string)
-			var cred reqOpt
-			if strategy == goauth.StrategyJWT {
-				access, _ := e.loginJWT(t, "ada@example.com")
-				cred = withBearer(access)
-			} else {
-				cred = withCookie(e.loginCookie(t, "ada@example.com"))
-			}
+			cred := e.credFor(t, strategy, "ada@example.com")
 			wantStatus(t, e.do(t, "POST", "/auth/oauth/fake/link", nil), http.StatusUnauthorized)
-			w := e.do(t, "POST", "/auth/oauth/fake/link", nil, cred)
-			wantStatus(t, w, http.StatusOK)
-			linkURL := decode(t, w)["url"].(string)
-			if !strings.HasPrefix(linkURL, callbackBase+"/oauth/fake/login?link=") {
-				t.Fatalf("link url = %q", linkURL)
-			}
-			path := strings.TrimPrefix(linkURL, "https://api.example.com")
 
 			// A different email at the provider is fine: the user chose it.
-			f := e.startOAuth(t, path)
-			code, state := p.authorize(t, f.authURL, verified("42", "ada.work@example.com"))
-			lw := e.callback(t, "fake", url.Values{"code": {code}, "state": {state}}, withCookie(f.cookie))
-			if got := landing(t, lw).Query().Get("linked"); got != "fake" {
-				t.Fatalf("linked = %q", got)
-			}
-			// The ticket was used up.
-			wantOAuthError(t, e.do(t, "GET", path, nil), "invalid_state")
+			code := e.linkCode(t, p, cred, verified("42", "ada.work@example.com"))
+			wantStatus(t, e.completeLink(t, code), http.StatusUnauthorized)
+			wantStatus(t, e.completeLink(t, code, cred), http.StatusNoContent)
+			wantError(t, e.completeLink(t, code, cred), http.StatusBadRequest, "invalid_code")
 
 			if got := e.me(t, e.signedIn(t, strategy, e.oauth(t, p, verified("42", "x@example.com"))))["user_id"]; got != ada {
 				t.Fatalf("signed in as %v, want %v", got, ada)
@@ -392,15 +411,128 @@ func TestOAuth_Link(t *testing.T) {
 	}
 }
 
+func TestOAuth_LinkTicketIsSingleUse(t *testing.T) {
+	e, _ := oauthEnv(t, goauth.StrategyCookie)
+	e.register(t, "ada@example.com")
+	w := e.do(t, "POST", "/auth/oauth/fake/link", nil, e.credFor(t, goauth.StrategyCookie, "ada@example.com"))
+	path := strings.TrimPrefix(decode(t, w)["url"].(string), "https://api.example.com")
+	e.startOAuth(t, path)
+	wantOAuthError(t, e.do(t, "GET", path, nil), "invalid_state")
+}
+
+func TestOAuth_LinkCodeExpires(t *testing.T) {
+	e, p := oauthEnv(t, goauth.StrategyJWT)
+	e.register(t, "ada@example.com")
+	cred := e.credFor(t, goauth.StrategyJWT, "ada@example.com")
+	code := e.linkCode(t, p, cred, verified("42", "ada@example.com"))
+	e.clock.Advance(time.Minute)
+	wantError(t, e.completeLink(t, code, cred), http.StatusBadRequest, "invalid_code")
+	wantError(t, e.completeLink(t, "", cred), http.StatusBadRequest, "invalid_code")
+	wantError(t, e.completeLink(t, "no-dot", cred), http.StatusBadRequest, "invalid_code")
+}
+
+// Review M7 #2: a link URL sent to someone else cannot attach their
+// provider account to the sender's account; the link completes only for
+// the user who started it.
+func TestOAuth_LinkURLSentToAnotherUser(t *testing.T) {
+	for name, strategy := range strategies {
+		t.Run(name, func(t *testing.T) {
+			e, p := oauthEnv(t, strategy)
+			e.register(t, "attacker@example.com")
+			e.register(t, "victim@example.com")
+			attacker := e.credFor(t, strategy, "attacker@example.com")
+			victim := e.credFor(t, strategy, "victim@example.com")
+
+			// The attacker's link URL is completed in the victim's browser
+			// with the victim's provider account.
+			code := e.linkCode(t, p, attacker, verified("victim-gh", "victim@example.com"), victim)
+			wantError(t, e.completeLink(t, code, victim), http.StatusForbidden, "link_mismatch")
+			// The code is used up, so the attacker cannot finish it either.
+			wantError(t, e.completeLink(t, code, attacker), http.StatusBadRequest, "invalid_code")
+			// The victim's provider account is not linked to anyone.
+			wantOAuthError(t, e.oauth(t, p, verified("victim-gh", "victim@example.com")), "account_exists")
+		})
+	}
+}
+
 func TestOAuth_LinkTakenIdentity(t *testing.T) {
 	e, p := oauthEnv(t, goauth.StrategyCookie)
 	landing(t, e.oauth(t, p, verified("42", "bob@example.com")))
 	e.register(t, "ada@example.com")
-	w := e.do(t, "POST", "/auth/oauth/fake/link", nil, withCookie(e.loginCookie(t, "ada@example.com")))
-	path := strings.TrimPrefix(decode(t, w)["url"].(string), "https://api.example.com")
-	f := e.startOAuth(t, path)
-	code, state := p.authorize(t, f.authURL, verified("42", "bob@example.com"))
-	wantOAuthError(t, e.callback(t, "fake", url.Values{"code": {code}, "state": {state}}, withCookie(f.cookie)), "identity_taken")
+	cred := e.credFor(t, goauth.StrategyCookie, "ada@example.com")
+	code := e.linkCode(t, p, cred, verified("42", "bob@example.com"))
+	wantError(t, e.completeLink(t, code, cred), http.StatusConflict, "identity_taken")
+
+	// Linking an identity the user already has is not an error.
+	own := e.linkCode(t, p, cred, verified("7", "ada@example.com"))
+	wantStatus(t, e.completeLink(t, own, cred), http.StatusNoContent)
+	again := e.linkCode(t, p, cred, verified("7", "ada@example.com"))
+	wantStatus(t, e.completeLink(t, again, cred), http.StatusNoContent)
+}
+
+// switchIdentities forwards to a store that a test can swap.
+type switchIdentities struct {
+	mu sync.Mutex
+	goauth.OAuthIdentityStore
+	broken bool
+}
+
+func (s *switchIdentities) isBroken() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.broken
+}
+
+// When broken, every identity is taken and cannot be read.
+func (s *switchIdentities) Create(ctx context.Context, i goauth.OAuthIdentity) error {
+	if s.isBroken() {
+		return goauth.ErrIdentityTaken
+	}
+	return s.OAuthIdentityStore.Create(ctx, i)
+}
+
+func (s *switchIdentities) Get(ctx context.Context, provider, subject string) (goauth.OAuthIdentity, error) {
+	if s.isBroken() {
+		return goauth.OAuthIdentity{}, errors.New("db down")
+	}
+	return s.OAuthIdentityStore.Get(ctx, provider, subject)
+}
+
+// Review M7 #3: a store failure is a server error, not identity_taken.
+func TestOAuth_LinkStoreFailure(t *testing.T) {
+	var logs bytes.Buffer
+	ids := &switchIdentities{OAuthIdentityStore: memory.NewOAuthIdentityStore()}
+	e, p := oauthEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		c.OAuthIdentities = ids
+	})
+	e.register(t, "ada@example.com")
+	cred := e.credFor(t, goauth.StrategyCookie, "ada@example.com")
+	code := e.linkCode(t, p, cred, verified("42", "ada@example.com"))
+	ids.mu.Lock()
+	ids.broken = true
+	ids.mu.Unlock()
+	wantError(t, e.completeLink(t, code, cred), http.StatusInternalServerError, "internal_error")
+	if !strings.Contains(logs.String(), "db down") {
+		t.Fatalf("logs = %s", logs.String())
+	}
+}
+
+// Review M7 #1: a password reset removes every linked provider account,
+// so a provider linked by whoever registered the email first is gone once
+// the email's owner resets the password.
+func TestOAuth_ResetRemovesLinks(t *testing.T) {
+	m := &recordingMailer{}
+	e, p := oauthEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		emailLinks(m, c.OneTimeTokens)(c)
+	})
+	e.register(t, "victim@example.com")
+	squatter := e.credFor(t, goauth.StrategyCookie, "victim@example.com")
+	wantStatus(t, e.completeLink(t, e.linkCode(t, p, squatter, verified("attacker-gh", "a@example.com")), squatter), http.StatusNoContent)
+
+	tok := linkToken(t, e.forgot(t, m, "victim@example.com")[0])
+	wantStatus(t, e.resetPassword(t, tok, newPassword), http.StatusNoContent)
+	wantOAuthError(t, e.oauth(t, p, verified("attacker-gh", "victim@example.com")), "account_exists")
 }
 
 func TestOAuth_ProviderErrorIsLoggedWithoutSecrets(t *testing.T) {
@@ -423,13 +555,36 @@ func TestOAuth_ProviderErrorIsLoggedWithoutSecrets(t *testing.T) {
 	}
 }
 
+// Review M7 #4: navigation routes land on the app when rate limited; the
+// API routes answer 429.
 func TestOAuth_RateLimit(t *testing.T) {
-	e, _ := oauthEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+	e, _ := oauthEnv(t, goauth.StrategyJWT, func(c *goauth.Config) {
 		c.RateLimits.OAuthPerIP = goauth.Limit{Requests: 1, Window: time.Minute}
 	})
 	e.startOAuth(t, "/auth/oauth/fake/login")
-	wantError(t, e.do(t, "GET", "/auth/oauth/fake/login", nil), http.StatusTooManyRequests, "rate_limited")
-	wantError(t, e.callback(t, "fake", url.Values{"state": {"x"}}), http.StatusTooManyRequests, "rate_limited")
+	wantOAuthError(t, e.do(t, "GET", "/auth/oauth/fake/login", nil), "rate_limited")
+	w := e.callback(t, "fake", url.Values{"state": {"x"}})
+	wantOAuthError(t, w, "rate_limited")
+	var cleared bool
+	for _, c := range w.Result().Cookies() {
+		cleared = cleared || (c.Name == "goauth_oauth" && c.MaxAge < 0)
+	}
+	if !cleared {
+		t.Fatal("verifier cookie not cleared on a limited callback")
+	}
+	wantError(t, e.do(t, "POST", "/auth/oauth/fake/exchange", map[string]string{"code": "x"}), http.StatusTooManyRequests, "rate_limited")
+}
+
+// Review M7 #7: a verified email that goauth cannot use is logged.
+func TestOAuth_UnusableVerifiedEmailIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	e, p := oauthEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+	wantOAuthError(t, e.oauth(t, p, verified("4", "not-an-email")), "email_unverified")
+	if !strings.Contains(logs.String(), "unusable email") {
+		t.Fatalf("logs = %s", logs.String())
+	}
 }
 
 func TestOAuth_DefaultLimit(t *testing.T) {
@@ -437,7 +592,7 @@ func TestOAuth_DefaultLimit(t *testing.T) {
 	for range 14 {
 		e.startOAuth(t, "/auth/oauth/fake/login")
 	}
-	wantStatus(t, e.do(t, "GET", "/auth/oauth/fake/login", nil), http.StatusTooManyRequests)
+	wantOAuthError(t, e.do(t, "GET", "/auth/oauth/fake/login", nil), "rate_limited")
 }
 
 // S6/G9: events for sign-up, sign-in, failures and linking.
@@ -463,11 +618,9 @@ func TestOAuth_Audit(t *testing.T) {
 	access, _ := e.loginJWT(t, "bob@example.com")
 	bob := e.me(t, withBearer(access))["user_id"].(string)
 	sink.take()
-	w := e.do(t, "POST", "/auth/oauth/fake/link", nil, withBearer(access), client)
-	path := strings.TrimPrefix(decode(t, w)["url"].(string), "https://api.example.com")
-	f := e.startOAuth(t, path, client)
-	code, state := p.authorize(t, f.authURL, verified("8", "bob@example.com"))
-	landing(t, e.callback(t, "fake", url.Values{"code": {code}, "state": {state}}, withCookie(f.cookie), client))
+	code := e.linkCode(t, p, withBearer(access), verified("8", "bob@example.com"), client)
+	sink.take()
+	wantStatus(t, e.completeLink(t, code, withBearer(access), client), http.StatusNoContent)
 	wantEvents(t, e, sink.take(), want{goauth.EventOAuthLink, goauth.OutcomeSuccess, bob, map[string]string{"provider": "fake"}})
 }
 
@@ -476,7 +629,7 @@ func TestOAuth_EndpointsAbsentWhenOff(t *testing.T) {
 	for _, path := range []string{"/auth/oauth/fake/login", "/auth/oauth/fake/callback"} {
 		wantStatus(t, e.do(t, "GET", path, nil), http.StatusNotFound)
 	}
-	for _, path := range []string{"/auth/oauth/fake/link", "/auth/oauth/fake/exchange"} {
+	for _, path := range []string{"/auth/oauth/fake/link", "/auth/oauth/fake/link/complete", "/auth/oauth/fake/exchange"} {
 		wantStatus(t, e.do(t, "POST", path, nil), http.StatusNotFound)
 	}
 	c, _ := oauthEnv(t, goauth.StrategyCookie)

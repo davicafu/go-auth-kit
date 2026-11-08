@@ -73,6 +73,31 @@ func TestOAuthIdentityStore(t *testing.T, newStore func(t *testing.T) goauth.OAu
 		}
 	})
 
+	t.Run("DeleteAllForUser removes only that user's identities", func(t *testing.T) {
+		s := newStore(t)
+		for _, i := range []goauth.OAuthIdentity{
+			identity("github", "1", "u1"), identity("google", "2", "u1"), identity("github", "3", "u2"),
+		} {
+			if err := s.Create(ctx, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.DeleteAllForUser(ctx, "u1"); err != nil {
+			t.Fatalf("DeleteAllForUser: %v", err)
+		}
+		for _, k := range [][2]string{{"github", "1"}, {"google", "2"}} {
+			if _, err := s.Get(ctx, k[0], k[1]); !errors.Is(err, goauth.ErrIdentityNotFound) {
+				t.Errorf("%v survived: %v", k, err)
+			}
+		}
+		if got, err := s.Get(ctx, "github", "3"); err != nil || got.UserID != "u2" {
+			t.Errorf("other user's identity: %+v, %v", got, err)
+		}
+		if err := s.DeleteAllForUser(ctx, "nobody"); err != nil {
+			t.Errorf("unknown user: %v", err)
+		}
+	})
+
 	t.Run("concurrent creates: exactly one wins", func(t *testing.T) {
 		s := newStore(t)
 		var wins, taken atomic.Int32

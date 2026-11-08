@@ -32,6 +32,14 @@ func (s *OAuthIdentityStore) Create(ctx context.Context, i goauth.OAuthIdentity)
 	return oneRow(res, goauth.ErrIdentityTaken)
 }
 
+// DeleteAllForUser implements goauth.OAuthIdentityStore.
+func (s *OAuthIdentityStore) DeleteAllForUser(ctx context.Context, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM goauth_oauth_identities WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("postgres: delete oauth identities: %w", err)
+	}
+	return nil
+}
+
 // Get implements goauth.OAuthIdentityStore.
 func (s *OAuthIdentityStore) Get(ctx context.Context, provider, subject string) (goauth.OAuthIdentity, error) {
 	i := goauth.OAuthIdentity{Provider: provider, Subject: subject}

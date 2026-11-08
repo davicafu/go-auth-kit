@@ -165,7 +165,11 @@ goauth.Config{
 
 ## OAuth sign-in
 
-Off until providers are configured, with no endpoints while off. GitHub and Google come in `goauth/oauth`; any other provider implements `goauth.OAuthProvider`:
+Off until providers are configured, with no endpoints while off. GitHub and Google come in their own module, so the core does not depend on `golang.org/x/oauth2`; any other provider implements `goauth.OAuthProvider`:
+
+```bash
+go get github.com/davicafu/goauth/oauth
+```
 
 ```go
 import "github.com/davicafu/goauth/oauth"
@@ -189,17 +193,21 @@ Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example
 | `GET /oauth/{provider}/login` | Link or redirect here to sign in; goes to the provider |
 | `GET /oauth/{provider}/callback` | The provider returns here; goauth then redirects to `RedirectURL` |
 | `POST /oauth/{provider}/link` | Signed in: returns `{"url"}`; send the browser there to link the provider |
+| `POST /oauth/{provider}/link/complete` | Signed in as the same user: `{"code"}` from the landing fragment; `204` |
 | `POST /oauth/{provider}/exchange` | JWT only: `{"code"}` from the landing fragment, answers like `/login` |
 
 - **Landing.**
   - Cookie strategy: the session cookie is set, and the browser lands on `RedirectURL`.
   - JWT strategy: the browser lands on `RedirectURL#code=...&provider=...`. Your page POSTs that code to `/oauth/{provider}/exchange` within 60 seconds, once. The fragment never reaches a server.
-  - After linking: `?linked=<provider>`.
-  - On failure: `?error=<code>`, one of `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `identity_taken`, `account_disabled`, `provider_error` or `server_error`.
+  - After linking at the provider: `#link_code=...&provider=...`. Your page POSTs the code to `/oauth/{provider}/link/complete` within 60 seconds, signed in as the user who started the link.
+  - On failure: `?error=<code>`, one of `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `account_disabled`, `provider_error`, `server_error` or `rate_limited`.
 - **Accounts.** A provider account signs in to the user it is linked to. A new provider account with a **verified** email that no account uses creates an account without a password. The user can set one through password reset, if enabled.
 - **No linking by email.** If the email already has an account, the sign-in is refused with `account_exists`. The user signs in another way and links the provider from inside the app. goauth does not verify emails when someone registers with a password, so linking by email would let anyone who registers someone else's email first share that person's account later.
 - **State and PKCE.** Each flow has a single-use `state`, valid for 10 minutes, and a PKCE (S256) verifier kept in an HttpOnly cookie. A callback opened in another browser fails.
 - **Linking.** Linking starts with a navigation to goauth, so the cookie is first-party even when your app is on another domain.
+  - The link is stored only when the user who started it completes it. A link URL that ends up in someone else's browser cannot attach their provider account to the sender's account: completing it as anyone else answers `403 link_mismatch`.
+  - A provider account already linked to another user answers `409 identity_taken`.
+- **A password reset removes every linked provider account.** Whoever controlled the account before the reset, for example someone who registered the email first and linked their own GitHub, loses that way in. The owner can link their own again.
 - **Rate limit.** All OAuth endpoints share a limit of 14 per minute per IP.
 
 ## Target API (later milestones)
@@ -311,7 +319,7 @@ type AuditSink interface {
 | `password.reset.requested`, `magic_link.requested` | `success` | user ID only when the account exists |
 | `password.reset.completed` | `success`, `failure` | `reason: invalid_token` on failure |
 | `token.revoke` | `success` | `reason: password_reset` (every session or refresh token ended) |
-| `oauth.link` | `success`, `failure` | `provider`, `reason` on failure |
+| `oauth.link` | `success`, `failure` | `provider`, `reason` on failure (an error code above, `invalid_code`, `link_mismatch` or `identity_taken`) |
 
 Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens, session IDs and OAuth codes and state are never recorded, and a test checks every flow for them.
 

@@ -26,6 +26,7 @@ type provider struct {
 	name    string
 	cfg     oauth2.Config
 	apiBase string
+	headers map[string]string // extra headers for API requests
 	client  *http.Client
 	profile func(ctx context.Context, p *provider, tok *oauth2.Token) (goauth.OAuthProfile, error)
 }
@@ -33,7 +34,7 @@ type provider struct {
 var _ goauth.OAuthProvider = (*provider)(nil)
 
 func newProvider(name, clientID, clientSecret string, endpoint oauth2.Endpoint, scopes []string, apiBase string,
-	profile func(context.Context, *provider, *oauth2.Token) (goauth.OAuthProfile, error)) goauth.OAuthProvider {
+	profile func(context.Context, *provider, *oauth2.Token) (goauth.OAuthProfile, error)) *provider {
 	return &provider{
 		name:    name,
 		cfg:     oauth2.Config{ClientID: clientID, ClientSecret: clientSecret, Endpoint: endpoint, Scopes: scopes},
@@ -61,12 +62,11 @@ func (p *provider) Exchange(ctx context.Context, code, codeVerifier, redirectURI
 	if err != nil {
 		return goauth.OAuthProfile{}, fmt.Errorf("%s: exchange code: %w", p.name, err)
 	}
+	// goauth rejects a profile without a subject, so that rule lives in
+	// one place for every provider.
 	prof, err := p.profile(ctx, p, tok)
 	if err != nil {
 		return goauth.OAuthProfile{}, fmt.Errorf("%s: %w", p.name, err)
-	}
-	if prof.Subject == "" {
-		return goauth.OAuthProfile{}, fmt.Errorf("%s: profile has no subject", p.name)
 	}
 	return prof, nil
 }
@@ -78,9 +78,8 @@ func (p *provider) getJSON(ctx context.Context, tok *oauth2.Token, path string, 
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	if p.name == "github" {
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	for k, v := range p.headers {
+		req.Header.Set(k, v)
 	}
 	tok.SetAuthHeader(req)
 	resp, err := p.client.Do(req)
@@ -102,11 +101,13 @@ func (p *provider) getJSON(ctx context.Context, tok *oauth2.Token, path string, 
 // verified only if GitHub says so.
 func GitHub(clientID, clientSecret string) goauth.OAuthProvider {
 	// #nosec G101 -- public endpoint URLs, not credentials.
-	return newProvider("github", clientID, clientSecret, oauth2.Endpoint{
+	p := newProvider("github", clientID, clientSecret, oauth2.Endpoint{
 		AuthURL:   "https://github.com/login/oauth/authorize",
 		TokenURL:  "https://github.com/login/oauth/access_token",
 		AuthStyle: oauth2.AuthStyleInParams,
 	}, []string{"user:email"}, "https://api.github.com", githubProfile)
+	p.headers = map[string]string{"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+	return p
 }
 
 func githubProfile(ctx context.Context, p *provider, tok *oauth2.Token) (goauth.OAuthProfile, error) {

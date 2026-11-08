@@ -7,7 +7,7 @@ Branch: `feat/m7-oauth` (from `feat/m6-email-tokens`). Test runner: `go test -ra
 
 In scope:
 
-- The `OAuthProvider` port, plus GitHub and Google adapters in a new package `goauth/oauth`, built on `golang.org/x/oauth2` v0.37.0.
+- The `OAuthProvider` port, plus GitHub and Google adapters in a new nested module `goauth/oauth` (D11), built on `golang.org/x/oauth2` v0.37.0.
 - The `OAuthIdentityStore` port, with memory and Postgres adapters (migration `0003`) and a `storetest` contract suite.
 - Sign-in, sign-up and explicit linking through OAuth, for both strategies.
 - A rate limit and audit events for OAuth.
@@ -73,7 +73,7 @@ Non-goals:
 - G5. Delivering the result. The callback is a browser navigation, so it always ends with a 302 to `RedirectURL`:
   - **Cookie strategy:** sets the session cookie, then redirects.
   - **JWT strategy:** redirects to `RedirectURL#code=<code>`, a one-time token with purpose `oauth_exchange`, valid for 60 seconds. The app reads it from the fragment, which is never sent to servers, and then calls `POST /oauth/{provider}/exchange {code}` to get the token pair. The fragment also carries `provider`. The exchange purpose is `oauth_exchange:<provider>`, so the success event can name the provider.
-  - **Linking:** redirects to `RedirectURL?linked=<provider>`.
+  - **Linking:** redirects to `RedirectURL#link_code=<code>&provider=<name>`. The app completes the link with `POST /oauth/{provider}/link/complete {code}`, signed in as the user who started it (review fix #2).
   - **Errors:** redirect to `RedirectURL?error=<code>`. Codes: `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `identity_taken`, `account_disabled`, `provider_error` and `server_error` (a store failure, logged).
 - G6. Accounts with no password. Accounts created through OAuth store an empty password hash.
   - Password login fails for them like a wrong password, including the timing, and without the "unusable password hash" warning.
@@ -86,7 +86,7 @@ Non-goals:
   - `Get(ctx, provider, subject) (OAuthIdentity, error)` returns `ErrIdentityNotFound` when there is none.
   - `OAuthIdentity` holds `Provider`, `Subject`, `UserID` and `CreatedAt`.
   - Postgres: migration `0003`, table `goauth_oauth_identities`, primary key `(provider, subject)`, with an index on `user_id`.
-  - Sign-up creates the user, then the identity. If the identity insert fails, the user is left with no way in. This is reported as `provider_error` and logged; a retry signs in through the email match, which then fails with `account_exists`. Accepted, as there is no cross-store transaction.
+  - Sign-up creates the user, then the identity. If the identity insert fails, the user is left with no way in. This is reported as `server_error` and logged; a retry signs in through the email match, which then fails with `account_exists`. Accepted, as there is no cross-store transaction.
 - G8. Rate limit: `RateLimits.OAuthPerIP` defaults to 14 per minute. It covers `/login`, `/link`, `/callback` and `/exchange` together. The exchange route exists only under the JWT strategy.
 - G9. Events. The existing events carry the method, as with magic links:
   - Sign-in: `login.success` / `login.failure` with `method: oauth` and `provider`.
@@ -140,3 +140,16 @@ Non-goals:
   - `Example_oauth` added.
   - PRODUCT_SPEC: D18 (no linking by email, exchange code); the account-linking open question is removed; FR-35 notes `login.success` with `method: oauth`.
 - L10 (2026-11-08) Checks: `go test -race` green in all three modules (Postgres and Redis integration included); golangci-lint, gosec and govulncheck report 0 in each.
+- L11 (2026-11-08) User asked for `/code-review high` on M7 ("dale"). It reviewed `feat/m6-email-tokens..feat/m7-oauth`. Nine findings: eight fixed, and the ninth (a JSON 404 for an unknown provider) kept. Each fix began with a failing test (RED, observed).
+  - #1 Pre-hijacking through linking. Whoever registers someone else's email could link their own provider account, and a password reset kept that link. `OAuthIdentityStore.DeleteAllForUser` is new (memory, Postgres, contract suite), and a reset now removes every linked identity.
+  - #2 Link CSRF. A link URL opened in another person's browser linked that person's provider account to the sender. In link mode the callback no longer stores the link. It lands with `#link_code=` (60 s), and only the user who started the link can complete it with `POST /oauth/{provider}/link/complete`; anyone else gets `403 link_mismatch`.
+    - The code is `base64url(subject).<random>`, and its purpose includes the subject, so no store schema changes.
+  - #3 An identity store failure after `ErrIdentityTaken` was reported as `identity_taken`. It is now a logged server error.
+  - #4 A rate-limited login start or callback answered with a JSON 429. It now lands on `RedirectURL?error=rate_limited` (and the callback clears the cookie). API routes still answer 429. `allow` is split into `checkLimit` and the 429 writer.
+  - #5 `golang.org/x/oauth2` in the core module went against D11. `goauth/oauth` is now a nested module with a `replace`, the core `go.mod` no longer needs `oauth2`, and the example moved into that module.
+  - #6 G7 said `provider_error` where the code uses `server_error`. The doc is fixed.
+  - #7 A verified but unusable email is now logged at Warn.
+  - #8 The GitHub headers are now set per provider instead of with `if name == "github"`.
+  - #9 The subject check now lives in the core only.
+  - Kept: an unknown provider on a GET still answers 404, since no flow exists for it.
+  - Mutations killed: link mismatch ignored, Get error ignored, an identity taken by another user accepted, relinking the same user rejected, reset keeping links, link code TTL, a code without a dot, subject not bound, cookie kept when limited, a navigation answering 429, unusable email not logged, `DeleteAllForUser` across users (memory and Postgres), headers dropped.

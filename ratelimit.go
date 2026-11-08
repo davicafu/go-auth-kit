@@ -162,13 +162,26 @@ func resolveRateLimits(l RateLimits) (RateLimits, error) {
 	return l, nil
 }
 
-// allow checks the key endpoint:kind:value against limit and, when the limit is exceeded, writes
-// 429 with Retry-After and returns false. A limiter error lets the request
+// allow checks the key endpoint:kind:value against limit and, when the
+// limit is exceeded, writes 429 with Retry-After and returns false.
+func (a *Auth) allow(w http.ResponseWriter, r *http.Request, endpoint, kind, value string, limit Limit) bool {
+	retryAfter, ok := a.checkLimit(r, endpoint, kind, value, limit)
+	if ok {
+		return true
+	}
+	secs := int64(math.Ceil(retryAfter.Seconds()))
+	w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
+	writeError(w, http.StatusTooManyRequests, "rate_limited")
+	return false
+}
+
+// checkLimit counts the request and reports whether it is within limit,
+// recording an event when it is not. A limiter error lets the request
 // through (E4): a cache outage must not become a login outage, and bcrypt
 // still slows guessing.
-func (a *Auth) allow(w http.ResponseWriter, r *http.Request, endpoint, kind, value string, limit Limit) bool {
+func (a *Auth) checkLimit(r *http.Request, endpoint, kind, value string, limit Limit) (time.Duration, bool) {
 	if limit.Requests < 0 {
-		return true
+		return 0, true
 	}
 	d, err := a.limiter.Allow(r.Context(), endpoint+":"+kind+":"+value, limit)
 	if errors.Is(err, errRateLimiterFull) {
@@ -176,18 +189,15 @@ func (a *Auth) allow(w http.ResponseWriter, r *http.Request, endpoint, kind, val
 			a.logger.WarnContext(r.Context(), "goauth: memory rate limiter full, new keys pass uncounted; "+
 				"use a shared limiter such as Redis under this load")
 		})
-		return true
+		return 0, true
 	}
 	if err != nil {
 		a.logger.ErrorContext(r.Context(), "goauth: rate limiter failed, request allowed", "err", err)
-		return true
+		return 0, true
 	}
 	if d.Allowed {
-		return true
+		return 0, true
 	}
-	secs := int64(math.Ceil(d.RetryAfter.Seconds()))
 	a.audit(r, EventRateLimitExceeded, OutcomeDenied, "", "endpoint", endpoint, "key", kind)
-	w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
-	writeError(w, http.StatusTooManyRequests, "rate_limited")
-	return false
+	return d.RetryAfter, false
 }

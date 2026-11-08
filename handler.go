@@ -43,6 +43,7 @@ func (a *Auth) Handler() http.Handler {
 		mux.HandleFunc("GET /oauth/{provider}/login", a.handleOAuthStart)
 		mux.HandleFunc("GET /oauth/{provider}/callback", a.handleOAuthCallback)
 		mux.Handle("POST /oauth/{provider}/link", a.requireIdentity(http.HandlerFunc(a.handleOAuthLink)))
+		mux.Handle("POST /oauth/{provider}/link/complete", a.requireIdentity(http.HandlerFunc(a.handleOAuthLinkComplete)))
 		if a.strategy == StrategyJWT {
 			mux.HandleFunc("POST /oauth/{provider}/exchange", a.handleOAuthExchange)
 		}
