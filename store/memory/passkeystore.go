@@ -61,11 +61,11 @@ func (s *PasskeyStore) ListForUser(_ context.Context, userID string) ([]goauth.P
 }
 
 // Update implements goauth.PasskeyStore.
-func (s *PasskeyStore) Update(_ context.Context, p goauth.Passkey) error {
+func (s *PasskeyStore) Update(_ context.Context, p goauth.Passkey, prevData []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.byID[string(p.ID)]
-	if !ok || cur.UserID != p.UserID {
+	if !ok || cur.UserID != p.UserID || !bytes.Equal(cur.Data, prevData) {
 		return goauth.ErrPasskeyNotFound
 	}
 	cur.Data, cur.LastUsedAt = bytes.Clone(p.Data), p.LastUsedAt

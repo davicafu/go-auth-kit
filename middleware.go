@@ -122,7 +122,7 @@ func (a *Auth) identifySession(r *http.Request) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	return Identity{UserID: u.ID, Email: u.Email, Roles: roles}, nil
+	return Identity{UserID: u.ID, Email: u.Email, Roles: roles, issuedAt: s.CreatedAt}, nil
 }
 
 func (a *Auth) dropSession(ctx context.Context, hash string) {

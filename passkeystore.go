@@ -25,8 +25,11 @@ type PasskeyStore interface {
 	// none.
 	ListForUser(ctx context.Context, userID string) ([]Passkey, error)
 	// Update replaces Data and LastUsedAt of the passkey with p's ID and
-	// UserID. It returns ErrPasskeyNotFound if there is none.
-	Update(ctx context.Context, p Passkey) error
+	// UserID, only if its stored Data still equals prevData
+	// (compare-and-swap), so a concurrent sign-in cannot move the
+	// signature counter back. It returns ErrPasskeyNotFound if there is no
+	// such passkey or its Data has changed.
+	Update(ctx context.Context, p Passkey, prevData []byte) error
 	// Delete removes the user's passkey with that ID. It returns
 	// ErrPasskeyNotFound if the user has none with that ID.
 	Delete(ctx context.Context, userID string, id []byte) error

@@ -237,20 +237,33 @@ goauth.Config{
 
 | Endpoint | Use |
 |---|---|
-| `POST /passkeys/register/begin` | Signed in: `{"session", "options"}`; pass `options` to `navigator.credentials.create` |
+| `POST /passkeys/register/begin` | Signed in: `{"session", "options"}`; see the browser code below |
 | `POST /passkeys/register/finish` | Signed in as the same user: `{"session", "credential"}` (the `PublicKeyCredential` as JSON); `201 {"id"}` |
-| `POST /passkeys/login/begin` | `{"session", "options"}`; pass `options` to `navigator.credentials.get` |
+| `POST /passkeys/login/begin` | `{"session", "options"}`; see the browser code below |
 | `POST /passkeys/login/finish` | `{"session", "credential"}`; answers like `/login` |
 | `GET /passkeys` | Signed in: `{"passkeys": [{"id", "created_at", "last_used_at"}]}` |
 | `DELETE /passkeys/{id}` | Signed in: deletes one of your own passkeys; `204` |
 
+`options` is WebAuthn's JSON form, with base64url strings for the binary fields, so the browser decodes it first:
+
+```js
+const begin = await post("/auth/passkeys/register/begin");
+const credential = await navigator.credentials.create({
+  publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(begin.options.publicKey),
+});
+await post("/auth/passkeys/register/finish", { session: begin.session, credential: credential.toJSON() });
+
+// Signing in: parseRequestOptionsFromJSON, navigator.credentials.get and /auth/passkeys/login/*.
+```
+
 - **Accounts.** A passkey is added to an account that already exists, by a signed-in user. Sign-in needs no email: the authenticator offers the user's passkeys (discoverable credentials).
-- **Sessions.** Each `begin` returns a single-use `session`, valid for 5 minutes, for its own ceremony only. A registration is finished only by the user who began it.
+- **Sessions.** Each `begin` returns a single-use `session`, valid for 5 minutes, for its own ceremony only. A registration is finished only by the user who began it, with the password unchanged since.
+- **Fresh credentials.** Registering needs a session or access token issued after the account's last change (`UpdatedAt`, which a password reset or a rehash at login moves); an older one answers `401 unauthenticated`. A JWT access token outlives a reset, so it cannot be used to add a passkey after one. Sign in again to get a fresh one.
 - **User verification.** The authenticator must verify the user (PIN or biometrics), since the passkey is the only factor. No attestation is requested.
-- **Cloned authenticators.** A sign-in whose signature counter did not increase is refused and logged at Warn. Passkeys whose counter stays at zero, as synced passkeys do, are accepted.
+- **Cloned authenticators.** A sign-in whose signature counter did not increase is refused and logged at Warn. Passkeys whose counter stays at zero, as synced passkeys do, are accepted. The counter is stored with a compare-and-swap, so concurrent sign-ins cannot move it back; the one that loses answers `401`.
 - **Limits.** At most 5 passkeys per user (`409 passkey_limit`). All passkey endpoints share a limit of 14 per minute per IP.
 - **Errors.** `400 invalid_session`, `400 invalid_passkey` (registration failed verification), `403 account_disabled`, `409 passkey_exists`, and `401 invalid_credentials` for every failed sign-in (unknown passkey, disabled account, failed verification).
-- **A password reset removes every passkey of the user,** like linked provider accounts. Set `PasskeyStore` even while passkeys are off, so they stay removed if you turn passkeys on again.
+- **A password reset removes every passkey of the user,** and voids pending registrations, like linked provider accounts. Set `PasskeyStore` even while passkeys are off, so they stay removed if you turn passkeys on again.
 
 ## Target API (later milestones)
 
@@ -364,8 +377,8 @@ type AuditSink interface {
 | `password.reset.completed` | `success`, `failure` | `reason: invalid_token` on failure |
 | `token.revoke` | `success` | `reason: password_reset` (every session or refresh token ended) |
 | `oauth.link` | `success`, `failure` | `provider`, `reason` on failure (an error code above, `invalid_code`, `link_mismatch` or `identity_taken`) |
-| `passkey.register` | `success`, `failure` | `passkey_id` on success; `reason` on failure (`invalid_session`, `invalid_passkey`, `account_disabled`, `passkey_limit`, `passkey_exists`) |
-| `passkey.delete` | `success` | `passkey_id` |
+| `passkey.register` | `success`, `failure` | `passkey_id` on success; `reason` on failure (`invalid_session`, `invalid_passkey`, `account_disabled`, `passkey_limit`, `passkey_exists`, `stale_credentials`) |
+| `passkey.delete` | `success`, `failure` | `passkey_id`; `reason: not_found` on failure |
 
 Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens, session IDs, OAuth codes and state, and passkey sessions, challenges and credential data are never recorded, and a test checks every flow for them.
 

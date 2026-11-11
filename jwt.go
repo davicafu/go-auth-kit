@@ -124,7 +124,11 @@ func (k *jwtKeys) verify(raw string, now time.Time) (Identity, error) {
 	if err != nil || claims.Subject == "" {
 		return Identity{}, errInvalidToken
 	}
-	return Identity{UserID: claims.Subject, Email: claims.Email, Roles: claims.Roles}, nil
+	id := Identity{UserID: claims.Subject, Email: claims.Email, Roles: claims.Roles}
+	if claims.IssuedAt != nil {
+		id.issuedAt = claims.IssuedAt.Time
+	}
+	return id, nil
 }
 
 type jwk struct {

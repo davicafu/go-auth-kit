@@ -108,8 +108,10 @@ func (a *Auth) resetPassword(ctx context.Context, token, password string) (strin
 	if err := a.replacePasswordHash(ctx, u, hash); err != nil {
 		return u.ID, fmt.Errorf("goauth: store password: %w", err)
 	}
-	// Every pending link ends too: a magic link would still sign in.
-	for _, purpose := range []string{PurposePasswordReset, PurposeMagicLink} {
+	// Every pending link ends too: a magic link would still sign in, and a
+	// passkey registration begun before the reset would still add a
+	// passkey.
+	for _, purpose := range []string{PurposePasswordReset, PurposeMagicLink, purposePasskeyReg} {
 		if err := a.oneTime.DeleteAllForUser(ctx, u.ID, purpose); err != nil {
 			return u.ID, fmt.Errorf("goauth: delete %s tokens: %w", purpose, err)
 		}

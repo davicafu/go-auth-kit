@@ -95,7 +95,7 @@ func TestPasskeyStore(t *testing.T, newStore func(t *testing.T) goauth.PasskeySt
 		want := passkey("k1", "u1", now)
 		want.Data = []byte("counter 7")
 		want.LastUsedAt = now.Add(time.Hour)
-		if err := s.Update(ctx, want); err != nil {
+		if err := s.Update(ctx, want, []byte("data-k1")); err != nil {
 			t.Fatalf("Update: %v", err)
 		}
 		if got := list(t, s, "u1"); len(got) != 1 || !same(got[0], want) {
@@ -108,12 +108,48 @@ func TestPasskeyStore(t *testing.T, newStore func(t *testing.T) goauth.PasskeySt
 		create(t, s, passkey("k1", "u1", now))
 		for _, p := range []goauth.Passkey{passkey("nope", "u1", now), passkey("k1", "u2", now)} {
 			p.Data = []byte("changed")
-			if err := s.Update(ctx, p); !errors.Is(err, goauth.ErrPasskeyNotFound) {
+			if err := s.Update(ctx, p, []byte("data-k1")); !errors.Is(err, goauth.ErrPasskeyNotFound) {
 				t.Fatalf("Update(%s, %s): got %v, want ErrPasskeyNotFound", p.ID, p.UserID, err)
 			}
 		}
 		if got := list(t, s, "u1"); len(got) != 1 || string(got[0].Data) != "data-k1" {
 			t.Fatalf("u1 = %+v, want unchanged", got)
+		}
+	})
+
+	t.Run("Update with stale previous data changes nothing", func(t *testing.T) {
+		s := newStore(t)
+		create(t, s, passkey("k1", "u1", now))
+		p := passkey("k1", "u1", now)
+		p.Data = []byte("counter 7")
+		if err := s.Update(ctx, p, []byte("counter 6")); !errors.Is(err, goauth.ErrPasskeyNotFound) {
+			t.Fatalf("got %v, want ErrPasskeyNotFound", err)
+		}
+		if got := list(t, s, "u1"); len(got) != 1 || string(got[0].Data) != "data-k1" {
+			t.Fatalf("u1 = %+v, want unchanged", got)
+		}
+	})
+
+	t.Run("concurrent updates from the same data: exactly one wins", func(t *testing.T) {
+		s := newStore(t)
+		create(t, s, passkey("k1", "u1", now))
+		var wins atomic.Int32
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				p := passkey("k1", "u1", now)
+				p.Data = []byte(fmt.Sprintf("counter %d", i))
+				switch err := s.Update(ctx, p, []byte("data-k1")); {
+				case err == nil:
+					wins.Add(1)
+				case !errors.Is(err, goauth.ErrPasskeyNotFound):
+					t.Errorf("Update: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if wins.Load() != 1 {
+			t.Fatalf("wins = %d, want 1", wins.Load())
 		}
 	})
 

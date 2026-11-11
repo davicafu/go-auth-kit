@@ -9,9 +9,11 @@ package passkey
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 
@@ -35,12 +37,16 @@ type Config struct {
 	// example "https://app.example.com". Each must be https, or http only
 	// for localhost.
 	RPOrigins []string
+	// Logger receives a warning for a stored credential that cannot be
+	// decoded. Defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // Ceremony is a goauth.PasskeyCeremony. Create it with New. It is safe for
 // concurrent use.
 type Ceremony struct {
-	w *webauthn.WebAuthn
+	w      *webauthn.WebAuthn
+	logger *slog.Logger
 }
 
 var _ goauth.PasskeyCeremony = (*Ceremony)(nil)
@@ -67,7 +73,11 @@ func New(cfg Config) (*Ceremony, error) {
 	if err != nil {
 		return nil, fmt.Errorf("passkey: %w", err)
 	}
-	return &Ceremony{w: w}, nil
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Ceremony{w: w, logger: logger}, nil
 }
 
 // user adapts a goauth user and their passkeys to webauthn.User.
@@ -81,14 +91,21 @@ func (u *user) WebAuthnName() string                       { return u.u.Email }
 func (u *user) WebAuthnDisplayName() string                { return u.u.Email }
 func (u *user) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
 
-func newUser(u goauth.PasskeyUser, passkeys []goauth.Passkey) (*user, error) {
-	out := &user{u: u, credentials: make([]webauthn.Credential, len(passkeys))}
-	for i, p := range passkeys {
-		if err := json.Unmarshal(p.Data, &out.credentials[i]); err != nil {
-			return nil, fmt.Errorf("passkey: decode stored credential: %w", err)
+// newUser decodes the user's credentials. One that cannot be decoded is
+// left out, with a warning, so it does not lock the user out of the
+// others.
+func (c *Ceremony) newUser(ctx context.Context, u goauth.PasskeyUser, passkeys []goauth.Passkey) *user {
+	out := &user{u: u, credentials: make([]webauthn.Credential, 0, len(passkeys))}
+	for _, p := range passkeys {
+		var cred webauthn.Credential
+		if err := json.Unmarshal(p.Data, &cred); err != nil {
+			c.logger.WarnContext(ctx, "passkey: stored credential cannot be decoded, skipped",
+				"user_id", u.ID, "passkey_id", base64.RawURLEncoding.EncodeToString(p.ID), "err", err)
+			continue
 		}
+		out.credentials = append(out.credentials, cred)
 	}
-	return out, nil
+	return out
 }
 
 // invalid marks a verification failure. Only the error's text is kept:
@@ -97,11 +114,8 @@ func newUser(u goauth.PasskeyUser, passkeys []goauth.Passkey) (*user, error) {
 func invalid(err error) error { return fmt.Errorf("%w: %s", goauth.ErrInvalidPasskey, err.Error()) }
 
 // BeginRegistration implements goauth.PasskeyCeremony.
-func (c *Ceremony) BeginRegistration(_ context.Context, u goauth.PasskeyUser, existing []goauth.Passkey) (json.RawMessage, []byte, error) {
-	wu, err := newUser(u, existing)
-	if err != nil {
-		return nil, nil, err
-	}
+func (c *Ceremony) BeginRegistration(ctx context.Context, u goauth.PasskeyUser, existing []goauth.Passkey) (json.RawMessage, []byte, error) {
+	wu := c.newUser(ctx, u, existing)
 	exclude := make([]protocol.CredentialDescriptor, len(wu.credentials))
 	for i := range wu.credentials {
 		exclude[i] = wu.credentials[i].Descriptor()
@@ -122,15 +136,12 @@ func (c *Ceremony) BeginRegistration(_ context.Context, u goauth.PasskeyUser, ex
 }
 
 // FinishRegistration implements goauth.PasskeyCeremony.
-func (c *Ceremony) FinishRegistration(_ context.Context, u goauth.PasskeyUser, existing []goauth.Passkey, state, response []byte) (goauth.Passkey, error) {
+func (c *Ceremony) FinishRegistration(ctx context.Context, u goauth.PasskeyUser, existing []goauth.Passkey, state, response []byte) (goauth.Passkey, error) {
 	var session webauthn.SessionData
 	if err := json.Unmarshal(state, &session); err != nil {
 		return goauth.Passkey{}, fmt.Errorf("passkey: decode session: %w", err)
 	}
-	wu, err := newUser(u, existing)
-	if err != nil {
-		return goauth.Passkey{}, err
-	}
+	wu := c.newUser(ctx, u, existing)
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
 		return goauth.Passkey{}, invalid(err)
@@ -165,23 +176,17 @@ func (c *Ceremony) FinishLogin(ctx context.Context, state, response []byte, look
 	if err != nil {
 		return goauth.Passkey{}, invalid(err)
 	}
-	// The lookup's own result and error are kept: a store failure must not
-	// read as a verification failure, and the passkey returned must be one
-	// the lookup returned.
-	var passkeys []goauth.Passkey
+	// The lookup's error is kept: a store failure must not read as a
+	// verification failure. goauth checks the returned passkey against the
+	// lookup's result itself.
 	var lookupErr error
 	handler := func(_, handle []byte) (webauthn.User, error) {
-		var u goauth.PasskeyUser
-		u, passkeys, lookupErr = lookup(ctx, handle)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		wu, err := newUser(u, passkeys)
+		u, passkeys, err := lookup(ctx, handle)
 		if err != nil {
 			lookupErr = err
 			return nil, err
 		}
-		return wu, nil
+		return c.newUser(ctx, u, passkeys), nil
 	}
 	_, cred, err := c.w.ValidatePasskeyLogin(handler, session, parsed)
 	switch {
@@ -192,16 +197,11 @@ func (c *Ceremony) FinishLogin(ctx context.Context, state, response []byte, look
 	case cred.Authenticator.CloneWarning:
 		return goauth.Passkey{}, fmt.Errorf("%w: counter %d", goauth.ErrPasskeyCloned, cred.Authenticator.SignCount)
 	}
-	for _, p := range passkeys {
-		if !bytes.Equal(p.ID, cred.ID) {
-			continue
-		}
-		if p.Data, err = json.Marshal(cred); err != nil {
-			return goauth.Passkey{}, fmt.Errorf("passkey: encode credential: %w", err)
-		}
-		return p, nil
+	data, err := json.Marshal(cred)
+	if err != nil {
+		return goauth.Passkey{}, fmt.Errorf("passkey: encode credential: %w", err)
 	}
-	return goauth.Passkey{}, invalid(errors.New("credential not among the user's passkeys"))
+	return goauth.Passkey{ID: bytes.Clone(cred.ID), Data: data}, nil
 }
 
 func marshal(options any, session *webauthn.SessionData) (json.RawMessage, []byte, error) {

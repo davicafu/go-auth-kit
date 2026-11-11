@@ -11,10 +11,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/davicafu/goauth"
 	"github.com/davicafu/goauth/store/memory"
@@ -455,7 +458,7 @@ func TestPasskey_Audit(t *testing.T) {
 
 	d.counter = 0
 	wantStatus(t, e.passkeyLogin(t, d, client), http.StatusUnauthorized)
-	wantEvents(t, e, sink.take(), want{goauth.EventLoginFailure, goauth.OutcomeFailure, "",
+	wantEvents(t, e, sink.take(), want{goauth.EventLoginFailure, goauth.OutcomeFailure, ada,
 		map[string]string{"method": "passkey", "reason": "invalid_credentials"}})
 
 	wantStatus(t, e.do(t, "DELETE", "/auth/passkeys/"+keyID, nil, cred, client), http.StatusNoContent)
@@ -545,5 +548,210 @@ func TestPasskey_ResetRemovesPasskeysWhenOff(t *testing.T) {
 	wantStatus(t, e.resetPassword(t, tok, newPassword), http.StatusNoContent)
 	if got, _ := store.ListForUser(context.Background(), ada); len(got) != 0 {
 		t.Fatalf("%d passkeys left", len(got))
+	}
+}
+
+// Review M8 #1: after a password reset, credentials issued before it
+// cannot register a passkey, and pending registrations are void.
+func TestPasskey_ResetVoidsEarlierCredentials(t *testing.T) {
+	m := &recordingMailer{}
+	e := passkeyEnv(t, goauth.StrategyJWT, func(c *goauth.Config) { emailLinks(m, c.OneTimeTokens)(c) })
+	e.register(t, "victim@example.com")
+	squatter := e.credFor(t, goauth.StrategyJWT, "victim@example.com")
+	session, options := e.begin(t, "/auth/passkeys/register/begin", squatter)
+
+	e.clock.Advance(time.Second)
+	tok := linkToken(t, e.forgot(t, m, "victim@example.com")[0])
+	wantStatus(t, e.resetPassword(t, tok, newPassword), http.StatusNoContent)
+
+	wantError(t, e.finish(t, "/auth/passkeys/register/finish", session,
+		fakeResponse{ID: "late-key", Challenge: options["challenge"].(string)}, squatter), http.StatusUnauthorized, "unauthenticated")
+	wantError(t, e.do(t, "POST", "/auth/passkeys/register/begin", nil, squatter), http.StatusUnauthorized, "unauthenticated")
+
+	// The owner, signed in after the reset, registers normally; the old
+	// pending session is gone.
+	w := e.do(t, "POST", "/auth/login", map[string]string{"email": "victim@example.com", "password": newPassword})
+	owner := withBearer(decode(t, w)["access_token"].(string))
+	wantError(t, e.finish(t, "/auth/passkeys/register/finish", session,
+		fakeResponse{ID: "late-key", Challenge: options["challenge"].(string)}, owner), http.StatusBadRequest, "invalid_session")
+	e.mustAddPasskey(t, owner, "owner-key")
+	if got := e.listPasskeys(t, owner); len(got) != 1 {
+		t.Fatalf("list = %v", got)
+	}
+}
+
+// passwordChanger changes a user's password hash at a chosen moment, as a
+// concurrent reset would.
+type passwordChanger struct {
+	goauth.PasskeyStore
+	users  *memory.UserStore
+	userID string
+}
+
+func (s *passwordChanger) change(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	u, err := s.users.GetByID(ctx, s.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// UpdatedAt stays put, so only the password fingerprint can catch the
+	// change; a moved UpdatedAt is caught earlier, as stale credentials.
+	if err := s.users.UpdatePasswordHash(ctx, u.ID, u.PasswordHash, u.PasswordHash+"-reset", u.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review M8 #2: a registration is void if the password changes after it
+// began, before or while its passkey is stored.
+func TestPasskey_PasswordChangeDuringRegistration(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during create %v", during), func(t *testing.T) {
+			var e *env
+			store := &passwordChanger{PasskeyStore: memory.NewPasskeyStore()}
+			var hook func()
+			e = passkeyEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+				c.PasskeyStore = createHook{store, func() { hook() }}
+			})
+			store.users, store.userID = e.users, e.register(t, "ada@example.com")["user_id"].(string)
+			cred := e.credFor(t, goauth.StrategyCookie, "ada@example.com")
+			hook = func() {}
+			session, options := e.begin(t, "/auth/passkeys/register/begin", cred)
+			if during {
+				hook = func() { store.change(t) }
+			} else {
+				store.change(t)
+			}
+			wantError(t, e.finish(t, "/auth/passkeys/register/finish", session,
+				fakeResponse{ID: "key-1", Challenge: options["challenge"].(string)}, cred), http.StatusBadRequest, "invalid_session")
+			if got, _ := store.ListForUser(context.Background(), store.userID); len(got) != 0 {
+				t.Fatalf("%d passkeys stored", len(got))
+			}
+		})
+	}
+}
+
+// createHook runs before each Create.
+type createHook struct {
+	goauth.PasskeyStore
+	before func()
+}
+
+func (s createHook) Create(ctx context.Context, p goauth.Passkey) error {
+	s.before()
+	return s.PasskeyStore.Create(ctx, p)
+}
+
+// strictIDStore fails on IDs a Postgres text column rejects.
+type strictIDStore struct{ *memory.UserStore }
+
+func (s strictIDStore) GetByID(ctx context.Context, id string) (goauth.User, error) {
+	if !utf8.ValidString(id) || strings.ContainsRune(id, 0) {
+		return goauth.User{}, errors.New("invalid byte sequence for encoding UTF8")
+	}
+	return s.UserStore.GetByID(ctx, id)
+}
+
+// Review M8 #3: a malformed user handle is an unknown passkey, not a
+// server error.
+func TestPasskey_MalformedUserHandle(t *testing.T) {
+	var logs bytes.Buffer
+	e := passkeyEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		c.Users = strictIDStore{memory.NewUserStore()}
+		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+	for _, handle := range [][]byte{{0xff, 0xfe}, []byte("a\x00b"), bytes.Repeat([]byte("a"), 65)} {
+		session, options := e.begin(t, "/auth/passkeys/login/begin")
+		wantError(t, e.finish(t, "/auth/passkeys/login/finish", session, fakeResponse{ID: "k",
+			Challenge: options["challenge"].(string), UserHandle: base64.RawURLEncoding.EncodeToString(handle), Counter: 1}),
+			http.StatusUnauthorized, "invalid_credentials")
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Fatalf("logs = %s", logs.String())
+	}
+}
+
+// concurrentLogin stores another sign-in's counter just before each
+// Update, as a concurrent sign-in would.
+type concurrentLogin struct{ goauth.PasskeyStore }
+
+func (s concurrentLogin) Update(ctx context.Context, p goauth.Passkey, prev []byte) error {
+	other := p
+	other.Data = []byte("99")
+	if err := s.PasskeyStore.Update(ctx, other, prev); err != nil {
+		return err
+	}
+	return s.PasskeyStore.Update(ctx, p, prev)
+}
+
+// Review M8 #4: a sign-in that lost a race to store its counter fails,
+// so the stored counter never goes back.
+func TestPasskey_CounterNeverGoesBack(t *testing.T) {
+	store := memory.NewPasskeyStore()
+	e := passkeyEnv(t, goauth.StrategyCookie, func(c *goauth.Config) { c.PasskeyStore = concurrentLogin{store} })
+	ada := e.register(t, "ada@example.com")["user_id"].(string)
+	d := e.mustAddPasskey(t, e.credFor(t, goauth.StrategyCookie, "ada@example.com"), "key-1")
+	wantError(t, e.passkeyLogin(t, d), http.StatusUnauthorized, "invalid_credentials")
+	got, _ := store.ListForUser(context.Background(), ada)
+	if len(got) != 1 || string(got[0].Data) != "99" {
+		t.Fatalf("stored = %+v, want the other sign-in's counter", got)
+	}
+}
+
+// Review M8 #6/#7: refusals for an existing account name it; failed
+// deletions are audited.
+func TestPasskey_AuditFailures(t *testing.T) {
+	sink := &recordingSink{}
+	store := disablingStore{UserStore: memory.NewUserStore(), disabled: map[string]bool{}}
+	e := passkeyEnv(t, goauth.StrategyJWT, withAudit(sink), func(c *goauth.Config) { c.Users = store })
+	ada := e.register(t, "ada@example.com")["user_id"].(string)
+	cred := e.credFor(t, goauth.StrategyJWT, "ada@example.com")
+	d := e.mustAddPasskey(t, cred, "key-1")
+	wantStatus(t, e.passkeyLogin(t, d, client), http.StatusOK)
+	sink.take()
+
+	d.counter--
+	wantStatus(t, e.passkeyLogin(t, d, client), http.StatusUnauthorized)
+	wantEvents(t, e, sink.take(), want{goauth.EventLoginFailure, goauth.OutcomeFailure, ada,
+		map[string]string{"method": "passkey", "reason": "invalid_credentials"}})
+
+	wantStatus(t, e.do(t, "DELETE", "/auth/passkeys/bm9wZQ", nil, cred, client), http.StatusNotFound)
+	wantEvents(t, e, sink.take(), want{goauth.EventPasskeyDelete, goauth.OutcomeFailure, ada,
+		map[string]string{"reason": "not_found"}})
+
+	store.disabled[ada] = true
+	wantStatus(t, e.passkeyLogin(t, d, client), http.StatusUnauthorized)
+	wantEvents(t, e, sink.take(), want{goauth.EventLoginFailure, goauth.OutcomeFailure, ada,
+		map[string]string{"method": "passkey", "reason": "invalid_credentials"}})
+}
+
+// purposeRecorder records the purposes DeleteAllForUser is called with.
+type purposeRecorder struct {
+	goauth.OneTimeTokenStore
+	mu      sync.Mutex
+	deleted []string
+}
+
+func (s *purposeRecorder) DeleteAllForUser(ctx context.Context, userID, purpose string) error {
+	s.mu.Lock()
+	s.deleted = append(s.deleted, purpose)
+	s.mu.Unlock()
+	return s.OneTimeTokenStore.DeleteAllForUser(ctx, userID, purpose)
+}
+
+// Review M8 #1: a reset also deletes pending passkey registrations, not
+// only voids them.
+func TestPasskey_ResetDeletesPendingRegistrations(t *testing.T) {
+	m := &recordingMailer{}
+	tokens := &purposeRecorder{OneTimeTokenStore: memory.NewOneTimeTokenStore()}
+	e := passkeyEnv(t, goauth.StrategyCookie, func(c *goauth.Config) {
+		c.OneTimeTokens = tokens
+		emailLinks(m, tokens)(c)
+	})
+	e.register(t, "ada@example.com")
+	tok := linkToken(t, e.forgot(t, m, "ada@example.com")[0])
+	wantStatus(t, e.resetPassword(t, tok, newPassword), http.StatusNoContent)
+	if !slices.Contains(tokens.deleted, "passkey_register") {
+		t.Fatalf("deleted purposes = %v", tokens.deleted)
 	}
 }

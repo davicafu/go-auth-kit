@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -235,10 +236,37 @@ func TestRegisterAndLogin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FinishLogin: %v", err)
 		}
-		if !bytes.Equal(used.ID, p.ID) || used.UserID != ada.ID || bytes.Equal(used.Data, p.Data) {
+		if !bytes.Equal(used.ID, p.ID) || bytes.Equal(used.Data, p.Data) {
 			t.Fatalf("used = %+v", used)
 		}
-		p = used
+		p.Data = used.Data
+	}
+}
+
+// Review M8 #5: a stored credential that cannot be decoded is skipped,
+// with a warning, instead of locking the user out of the others.
+func TestUndecodableCredentialIsSkipped(t *testing.T) {
+	var logs bytes.Buffer
+	c, err := passkey.New(passkey.Config{RPID: rpID, RPDisplayName: "Example", RPOrigins: []string{origin},
+		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAuthenticator(t)
+	p := register(t, c, a)
+	corrupt := goauth.Passkey{ID: []byte("corrupt"), UserID: ada.ID, Data: []byte("{not json")}
+	if _, err := login(t, c, a, lookupOf(ada, corrupt, p)); err != nil {
+		t.Fatalf("login next to a corrupt credential: %v", err)
+	}
+	options, _, err := c.BeginRegistration(context.Background(), ada, []goauth.Passkey{corrupt, p})
+	if err != nil {
+		t.Fatalf("BeginRegistration next to a corrupt credential: %v", err)
+	}
+	if ex := parseOptions(t, options).PublicKey.ExcludeCredentials; len(ex) != 1 {
+		t.Fatalf("excludeCredentials = %+v, want the decodable one", ex)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), b64.EncodeToString([]byte("corrupt"))) {
+		t.Fatalf("logs = %s", logs.String())
 	}
 }
 

@@ -1,13 +1,17 @@
 package goauth
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
 )
 
 // PasskeyUser is the account a passkey ceremony is for.
@@ -42,8 +46,9 @@ type PasskeyCeremony interface {
 	// any discoverable passkey, and the state FinishLogin needs.
 	BeginLogin(ctx context.Context) (options json.RawMessage, state []byte, err error)
 	// FinishLogin verifies the response, finding its user through lookup,
-	// whose errors it returns wrapped. It returns the passkey used, as
-	// returned by lookup but with Data updated (the signature counter).
+	// whose errors it returns wrapped. It returns the ID and updated Data
+	// (the signature counter) of the passkey used; goauth checks that the
+	// ID is one of the passkeys lookup returned.
 	FinishLogin(ctx context.Context, state, response []byte, lookup PasskeyLookup) (Passkey, error)
 }
 
@@ -98,33 +103,57 @@ func (a *Auth) allowPasskey(w http.ResponseWriter, r *http.Request) bool {
 	return a.allow(w, r, "passkey", "ip", a.rateLimitIP(r), a.limits.PasskeyPerIP)
 }
 
+// registrant is the signed-in user of a registration.
+type registrant struct {
+	user        PasskeyUser
+	existing    []Passkey
+	fingerprint []byte // of the password hash: a registration dies with a password change
+}
+
+// passwordFingerprint identifies the account's credentials at a moment: a
+// password reset changes it.
+func passwordFingerprint(u User) []byte {
+	sum := sha256.Sum256([]byte("goauth passkey registration\x00" + u.PasswordHash))
+	return sum[:]
+}
+
 // passkeyAccount loads the signed-in user for a registration, refusing a
-// disabled account. It reports whether it answered the request.
-func (a *Auth) passkeyAccount(w http.ResponseWriter, r *http.Request, fail func(int, string)) (PasskeyUser, []Passkey, bool) {
+// disabled account and credentials issued before the account's last
+// change (such as a password reset): a JWT access token outlives a reset.
+// It reports whether it answered the request.
+func (a *Auth) passkeyAccount(w http.ResponseWriter, r *http.Request, fail func(int, string)) (registrant, bool) {
 	id, _ := FromContext(r.Context())
 	u, err := a.users.GetByID(r.Context(), id.UserID)
 	if errors.Is(err, ErrUserNotFound) || (err == nil && u.Disabled()) {
 		fail(http.StatusForbidden, "account_disabled")
-		return PasskeyUser{}, nil, true
+		return registrant{}, true
 	}
 	if err != nil {
 		a.internalError(w, r, "load user", err)
-		return PasskeyUser{}, nil, true
+		return registrant{}, true
+	}
+	if id.issuedAt.Before(u.UpdatedAt.Truncate(time.Second)) || id.issuedAt.IsZero() {
+		a.audit(r, EventPasskeyRegister, OutcomeFailure, id.UserID, "reason", "stale_credentials")
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return registrant{}, true
 	}
 	if len(u.ID) > maxUserHandleBytes {
 		a.internalError(w, r, "passkey user handle", fmt.Errorf("user ID is %d bytes, over the WebAuthn limit of %d", len(u.ID), maxUserHandleBytes))
-		return PasskeyUser{}, nil, true
+		return registrant{}, true
 	}
 	existing, err := a.passkeyStore.ListForUser(r.Context(), u.ID)
 	if err != nil {
 		a.internalError(w, r, "list passkeys", err)
-		return PasskeyUser{}, nil, true
+		return registrant{}, true
 	}
 	if len(existing) >= maxPasskeysPerUser {
 		fail(http.StatusConflict, "passkey_limit")
-		return PasskeyUser{}, nil, true
+		return registrant{}, true
 	}
-	return PasskeyUser{ID: u.ID, Email: u.Email, Handle: []byte(u.ID)}, existing, false
+	return registrant{
+		user:     PasskeyUser{ID: u.ID, Email: u.Email, Handle: []byte(u.ID)},
+		existing: existing, fingerprint: passwordFingerprint(u),
+	}, false
 }
 
 // beginCeremony stores the ceremony state under a new session token and
@@ -167,16 +196,18 @@ func (a *Auth) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request
 		a.audit(r, EventPasskeyRegister, OutcomeFailure, id.UserID, "reason", reason)
 		writeError(w, status, reason)
 	}
-	user, existing, done := a.passkeyAccount(w, r, fail)
+	reg, done := a.passkeyAccount(w, r, fail)
 	if done {
 		return
 	}
-	options, state, err := a.ceremony.BeginRegistration(r.Context(), user, existing)
+	options, state, err := a.ceremony.BeginRegistration(r.Context(), reg.user, reg.existing)
 	if err != nil {
 		a.internalError(w, r, "begin passkey registration", err)
 		return
 	}
-	a.beginCeremony(w, r, purposePasskeyReg, user.ID, options, state)
+	// The session also holds the password fingerprint, so a password
+	// change voids the registration.
+	a.beginCeremony(w, r, purposePasskeyReg, reg.user.ID, options, append(reg.fingerprint, state...))
 }
 
 func (a *Auth) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
@@ -192,22 +223,25 @@ func (a *Auth) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Reques
 		a.audit(r, EventPasskeyRegister, OutcomeFailure, id.UserID, "reason", reason)
 		writeError(w, status, reason)
 	}
+	// Checked first, and again after the session: the account may have
+	// been disabled or reset, or other passkeys added, since the
+	// registration began.
+	reg, done := a.passkeyAccount(w, r, fail)
+	if done {
+		return
+	}
 	t, ok := a.consumeSession(w, r, req.Session, purposePasskeyReg, fail)
 	if !ok {
 		return
 	}
-	// A registration is finished only by the user who began it.
-	if t.UserID != id.UserID {
+	// A registration is finished only by the user who began it, with the
+	// password unchanged since.
+	if t.UserID != id.UserID || len(t.Data) < sha256.Size || !hmac.Equal(t.Data[:sha256.Size], reg.fingerprint) {
 		fail(http.StatusBadRequest, "invalid_session")
 		return
 	}
-	// Checked again: the account may have been disabled, or other
-	// passkeys added, since the registration began.
-	user, existing, done := a.passkeyAccount(w, r, fail)
-	if done {
-		return
-	}
-	p, err := a.ceremony.FinishRegistration(r.Context(), user, existing, t.Data, req.Credential)
+	user, existing := reg.user, reg.existing
+	p, err := a.ceremony.FinishRegistration(r.Context(), user, existing, t.Data[sha256.Size:], req.Credential)
 	if errors.Is(err, ErrInvalidPasskey) {
 		a.logger.InfoContext(r.Context(), "goauth: passkey registration refused", "user_id", user.ID, "err", err)
 		fail(http.StatusBadRequest, "invalid_passkey")
@@ -227,8 +261,30 @@ func (a *Auth) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Reques
 		a.internalError(w, r, "store passkey", err)
 		return
 	}
+	// A reset running meanwhile may have removed the user's passkeys just
+	// before this one was stored: if the password changed, it goes too.
+	if !a.registrationStillValid(r, reg) {
+		if err := a.passkeyStore.Delete(r.Context(), user.ID, p.ID); err != nil && !errors.Is(err, ErrPasskeyNotFound) {
+			a.internalError(w, r, "delete passkey", err)
+			return
+		}
+		fail(http.StatusBadRequest, "invalid_session")
+		return
+	}
 	a.audit(r, EventPasskeyRegister, OutcomeSuccess, user.ID, "passkey_id", encodePasskeyID(p.ID))
 	writeJSON(w, http.StatusCreated, map[string]string{"id": encodePasskeyID(p.ID)})
+}
+
+// registrationStillValid reports whether the account is still enabled
+// with the password the registration began with. A failed read counts as
+// changed.
+func (a *Auth) registrationStillValid(r *http.Request, reg registrant) bool {
+	u, err := a.users.GetByID(r.Context(), reg.user.ID)
+	if err != nil {
+		a.logger.ErrorContext(r.Context(), "goauth: reload user after passkey registration", "user_id", reg.user.ID, "err", err)
+		return false
+	}
+	return !u.Disabled() && hmac.Equal(passwordFingerprint(u), reg.fingerprint)
 }
 
 func (a *Auth) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
@@ -251,8 +307,11 @@ func (a *Auth) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// account is the user the handle named, once found, even when the
+	// sign-in is refused: events name an existing account.
+	var account string
 	fail := func(status int, reason string) {
-		a.audit(r, EventLoginFailure, OutcomeFailure, "", "method", methodPasskey, "reason", reason)
+		a.audit(r, EventLoginFailure, OutcomeFailure, account, "method", methodPasskey, "reason", reason)
 		writeError(w, status, reason)
 	}
 	t, ok := a.consumeSession(w, r, req.Session, purposePasskeyLogin, fail)
@@ -265,7 +324,16 @@ func (a *Auth) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) 
 	var user PasskeyUser
 	var known []Passkey
 	lookup := func(ctx context.Context, handle []byte) (PasskeyUser, []Passkey, error) {
+		// The handle comes from the client before any signature check: one
+		// that no registration could have produced is unknown, not a
+		// store error.
+		if len(handle) == 0 || len(handle) > maxUserHandleBytes || !utf8.Valid(handle) || bytes.IndexByte(handle, 0) >= 0 {
+			return PasskeyUser{}, nil, fmt.Errorf("%w: malformed user handle", ErrInvalidPasskey)
+		}
 		u, err := a.users.GetByID(ctx, string(handle))
+		if err == nil {
+			account = u.ID
+		}
 		if errors.Is(err, ErrUserNotFound) || (err == nil && u.Disabled()) {
 			return PasskeyUser{}, nil, fmt.Errorf("%w: unknown or disabled user", ErrInvalidPasskey)
 		}
@@ -298,9 +366,10 @@ func (a *Auth) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) 
 		a.internalError(w, r, "finish passkey login", errors.New("ceremony returned a passkey the lookup did not"))
 		return
 	}
+	prev := stored.Data
 	stored.Data, stored.LastUsedAt = used.Data, a.now()
-	err = a.passkeyStore.Update(ctx, stored)
-	if errors.Is(err, ErrPasskeyNotFound) { // deleted meanwhile
+	err = a.passkeyStore.Update(ctx, stored, prev)
+	if errors.Is(err, ErrPasskeyNotFound) { // deleted, or used by another sign-in, meanwhile
 		fail(http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
@@ -352,6 +421,7 @@ func (a *Auth) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	var corrupt base64.CorruptInputError
 	if errors.As(err, &corrupt) || errors.Is(err, ErrPasskeyNotFound) {
+		a.audit(r, EventPasskeyDelete, OutcomeFailure, id.UserID, "reason", "not_found")
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}

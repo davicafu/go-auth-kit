@@ -60,11 +60,11 @@ func (s *PasskeyStore) ListForUser(ctx context.Context, userID string) ([]goauth
 }
 
 // Update implements goauth.PasskeyStore.
-func (s *PasskeyStore) Update(ctx context.Context, p goauth.Passkey) error {
+func (s *PasskeyStore) Update(ctx context.Context, p goauth.Passkey, prevData []byte) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE goauth_passkeys SET data = $3, last_used_at = $4
-		WHERE id = $1 AND user_id = $2`,
-		p.ID, p.UserID, p.Data, nullTime(p.LastUsedAt))
+		WHERE id = $1 AND user_id = $2 AND data = $5`,
+		p.ID, p.UserID, p.Data, nullTime(p.LastUsedAt), prevData)
 	if err != nil {
 		return fmt.Errorf("postgres: update passkey: %w", err)
 	}

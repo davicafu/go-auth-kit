@@ -46,4 +46,7 @@ type Identity struct {
 	// Roles are the user's roles declared in Config.RolePermissions,
 	// sorted. Authenticate fills it; Register and Login leave it empty.
 	Roles []string
+	// issuedAt is when the credential behind the identity was issued: the
+	// session's creation or the access token's iat. Zero outside a request.
+	issuedAt time.Time
 }
