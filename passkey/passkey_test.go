@@ -11,8 +11,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 
 	"github.com/davicafu/goauth"
@@ -289,6 +292,11 @@ func TestRegistrationRefusals(t *testing.T) {
 		_, state, _ := c.BeginRegistration(ctx, ada, nil)
 		_, err := c.FinishRegistration(ctx, ada, nil, state, newAuthenticator(t).create(t, options))
 		wantInvalid(t, err)
+		// The library's debug info holds both challenges; none is reachable.
+		var pe *protocol.Error
+		if errors.As(err, &pe) || strings.Contains(fmt.Sprintf("%+v", err), parseOptions(t, options).PublicKey.Challenge) {
+			t.Fatalf("error exposes debug info: %+v", err)
+		}
 	})
 
 	t.Run("another user's ceremony", func(t *testing.T) {

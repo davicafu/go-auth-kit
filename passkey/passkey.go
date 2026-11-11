@@ -91,8 +91,10 @@ func newUser(u goauth.PasskeyUser, passkeys []goauth.Passkey) (*user, error) {
 	return out, nil
 }
 
-// invalid marks a verification failure.
-func invalid(err error) error { return fmt.Errorf("%w: %w", goauth.ErrInvalidPasskey, err) }
+// invalid marks a verification failure. Only the error's text is kept:
+// go-webauthn errors carry debug info, such as the expected and received
+// challenges, that must not reach a log handler walking the error chain.
+func invalid(err error) error { return fmt.Errorf("%w: %s", goauth.ErrInvalidPasskey, err.Error()) }
 
 // BeginRegistration implements goauth.PasskeyCeremony.
 func (c *Ceremony) BeginRegistration(_ context.Context, u goauth.PasskeyUser, existing []goauth.Passkey) (json.RawMessage, []byte, error) {

@@ -16,7 +16,7 @@
 - **RBAC**: roles and permissions with middleware checks (`RequireRole`, `RequirePermission`)
 - **OAuth login**: GitHub and Google
 - **Password reset** and **magic-link login**, opt-in, with single-use, expiring tokens
-- **Passkeys** (WebAuthn), opt-in, in their own module (planned, M8)
+- **Passkeys** (WebAuthn), opt-in, in their own module
 - **Rate limiting** on auth endpoints (in-memory or Redis)
 - **Audit logs** for security-relevant events via a pluggable `AuditSink` (default: `log/slog`)
 - **Two user-management modes**
@@ -85,7 +85,7 @@ curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 Postgres and Redis adapters live in their own modules, so the core never pulls in a database driver:
 
 ```bash
-go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens, OAuth identities
+go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens, OAuth identities, passkeys
 go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens, one-time tokens, rate limiter
 ```
 
@@ -210,6 +210,48 @@ Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example
 - **A password reset removes every linked provider account.** Whoever controlled the account before the reset, for example someone who registered the email first and linked their own GitHub, loses that way in. The owner can link their own again.
 - **Rate limit.** All OAuth endpoints share a limit of 14 per minute per IP.
 
+## Passkeys
+
+Off until a ceremony is configured, with no endpoints while off. The WebAuthn verification comes in its own module, so the core does not depend on a WebAuthn library; it wraps [`go-webauthn`](https://github.com/go-webauthn/webauthn):
+
+```bash
+go get github.com/davicafu/goauth/passkey
+```
+
+```go
+import "github.com/davicafu/goauth/passkey"
+
+ceremony, err := passkey.New(passkey.Config{
+    RPID:          "example.com",                       // passkeys work on this domain and its subdomains
+    RPDisplayName: "Example",
+    RPOrigins:     []string{"https://app.example.com"}, // where the browser runs the ceremony
+})
+
+goauth.Config{
+    // ...
+    Passkeys:      goauth.PasskeyConfig{Ceremony: ceremony},
+    PasskeyStore:  postgres.NewPasskeyStore(db),       // or memory
+    OneTimeTokens: postgres.NewOneTimeTokenStore(db),  // ceremony state between begin and finish
+}
+```
+
+| Endpoint | Use |
+|---|---|
+| `POST /passkeys/register/begin` | Signed in: `{"session", "options"}`; pass `options` to `navigator.credentials.create` |
+| `POST /passkeys/register/finish` | Signed in as the same user: `{"session", "credential"}` (the `PublicKeyCredential` as JSON); `201 {"id"}` |
+| `POST /passkeys/login/begin` | `{"session", "options"}`; pass `options` to `navigator.credentials.get` |
+| `POST /passkeys/login/finish` | `{"session", "credential"}`; answers like `/login` |
+| `GET /passkeys` | Signed in: `{"passkeys": [{"id", "created_at", "last_used_at"}]}` |
+| `DELETE /passkeys/{id}` | Signed in: deletes one of your own passkeys; `204` |
+
+- **Accounts.** A passkey is added to an account that already exists, by a signed-in user. Sign-in needs no email: the authenticator offers the user's passkeys (discoverable credentials).
+- **Sessions.** Each `begin` returns a single-use `session`, valid for 5 minutes, for its own ceremony only. A registration is finished only by the user who began it.
+- **User verification.** The authenticator must verify the user (PIN or biometrics), since the passkey is the only factor. No attestation is requested.
+- **Cloned authenticators.** A sign-in whose signature counter did not increase is refused and logged at Warn. Passkeys whose counter stays at zero, as synced passkeys do, are accepted.
+- **Limits.** At most 5 passkeys per user (`409 passkey_limit`). All passkey endpoints share a limit of 14 per minute per IP.
+- **Errors.** `400 invalid_session`, `400 invalid_passkey` (registration failed verification), `403 account_disabled`, `409 passkey_exists`, and `401 invalid_credentials` for every failed sign-in (unknown passkey, disabled account, failed verification).
+- **A password reset removes every passkey of the user,** like linked provider accounts. Set `PasskeyStore` even while passkeys are off, so they stay removed if you turn passkeys on again.
+
 ## Target API (later milestones)
 
 Framework adapters (M9):
@@ -258,8 +300,9 @@ All persistence goes through small interfaces (repositories). Reference implemen
 | Sessions | yes | yes | yes |
 | Refresh tokens | yes | yes | yes |
 | Rate limiting | n/a | yes | yes |
-| One-time tokens (reset, magic link, OAuth) | yes | yes | yes |
+| One-time tokens (reset, magic link, OAuth, passkey ceremonies) | yes | yes | yes |
 | OAuth identities | yes | n/a | yes |
+| Passkeys | yes | n/a | yes |
 
 > The exact matrix is to be confirmed during implementation.
 
@@ -277,6 +320,7 @@ On by default. Each limit is a fixed window that starts at the first request for
 | `EmailLinkPerEmail` | email hash, both flows together | 3 per hour |
 | `TokenUsePerIP` | client IP, `/password/reset` and `/magic-link/verify` | 14 per minute |
 | `OAuthPerIP` | client IP, every `/oauth/...` endpoint together | 14 per minute |
+| `PasskeyPerIP` | client IP, every `/passkeys...` endpoint together | 14 per minute |
 
 ```go
 goauth.Config{
@@ -310,8 +354,8 @@ type AuditSink interface {
 | Event | Outcome | Metadata |
 |---|---|---|
 | `register` | `success`, `failure` | `reason`: `email_taken`, `invalid_email`, `weak_password`; OAuth sign-ups: `method: oauth`, `provider` |
-| `login.success` | `success` | `strategy`, `method` (`password`, `magic_link`, `oauth`), `provider` for OAuth |
-| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded. Magic links: `reason: invalid_token`, `method`. OAuth: `method`, `provider`, `reason` (an error code above, or `invalid_code`) |
+| `login.success` | `success` | `strategy`, `method` (`password`, `magic_link`, `oauth`, `passkey`), `provider` for OAuth, `passkey_id` for passkeys |
+| `login.failure` | `failure` | user ID only when the account exists; the submitted email is never recorded. Magic links: `reason: invalid_token`, `method`. OAuth: `method`, `provider`, `reason` (an error code above, or `invalid_code`). Passkeys: `method`, `reason` (`invalid_session` or `invalid_credentials`) |
 | `logout` | `success` | `scope`: `current`, `all` |
 | `token.refresh` | `success`, `failure` | `reason`: `invalid`, `revoked`, `expired`, `disabled` |
 | `authz.denied` | `denied` | `required_roles` or `required_permissions`, `method`, `path` |
@@ -320,14 +364,17 @@ type AuditSink interface {
 | `password.reset.completed` | `success`, `failure` | `reason: invalid_token` on failure |
 | `token.revoke` | `success` | `reason: password_reset` (every session or refresh token ended) |
 | `oauth.link` | `success`, `failure` | `provider`, `reason` on failure (an error code above, `invalid_code`, `link_mismatch` or `identity_taken`) |
+| `passkey.register` | `success`, `failure` | `passkey_id` on success; `reason` on failure (`invalid_session`, `invalid_passkey`, `account_disabled`, `passkey_limit`, `passkey_exists`) |
+| `passkey.delete` | `success` | `passkey_id` |
 
-Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens, session IDs and OAuth codes and state are never recorded, and a test checks every flow for them.
+Every event also carries its time, user ID (when known), client IP, user agent and request ID. The request ID is the `X-Request-ID` header, cut to 128 printable characters; `Config.RequestID` replaces it. Passwords, tokens, session IDs, OAuth codes and state, and passkey sessions, challenges and credential data are never recorded, and a test checks every flow for them.
 
 ## Security notes
 
 - Passwords hashed with **bcrypt** (configurable cost). Inputs above bcrypt's 72-byte limit are rejected. Passwords are Unicode-normalized (NFKC) first.
 - Login and password-reset responses do not reveal whether an account exists.
 - OAuth uses a single-use `state` and PKCE (S256); a provider email is only used to create an account when the provider says it is verified, and never to link an existing account.
+- Passkeys require user verification and discoverable credentials; a signature counter that does not increase is refused.
 - Tokens and session IDs are generated with `crypto/rand` and stored hashed.
 
 ## Project layout (planned)
@@ -339,6 +386,7 @@ goauth/
   httpx/             net/http handlers and middleware
   adapters/          chi, gin, echo
   oauth/             GitHub, Google providers
+  passkey/           WebAuthn ceremony (go-webauthn)
   store/
     postgres/
     redis/

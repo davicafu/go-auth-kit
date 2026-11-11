@@ -53,6 +53,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D16 | Rate limits are on by default (in-memory limiter unless one is configured), in fixed windows: login 14/min per IP and 7/15 min per email, register 3/hour per IP, refresh 42/min per IP. A limiter error lets requests through | Brute-force protection without configuration; the per-email limit caps attacks spread over many IPs, at the cost of a 15-minute login block an attacker can trigger for a known email. Failing open keeps a Redis outage from becoming a login outage |
 | D17 | Every sign-in method beyond email + password (password reset, magic link, OAuth, passkeys) is opt-in: a method that is not configured has no endpoints. Delivered as M6 (reset + magic link), M7 (OAuth), M8 (passkeys) | Requested 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). Reset and magic link share one mechanism (a single-use token sent by email); passkeys depend on `go-webauthn/webauthn`, whose dependency tree belongs in its own nested module (D11) |
 | D18 | OAuth never links an existing account by email: a provider account whose email already has an account is refused (`account_exists`), and linking is explicit, from a signed-in session, and completes only for the user who started it. A password reset removes every linked identity. Under JWT, the callback hands the app a 60-second single-use exchange code in the URL fragment | Approved 2026-11-08 ("si, se garantiza la seguridad siempre en un modulo como este"). goauth does not verify emails at password registration, so linking by email would allow account pre-hijacking. Resolves the open question on account linking |
+| D19 | Passkeys are added only by a signed-in user (no sign-up with a passkey), at most 5 per user, with user verification and discoverable credentials required and no attestation. Ceremony state is a 5-minute single-use one-time token. A sign-in whose signature counter did not increase is refused. A password reset removes every passkey | Approved 2026-11-11 ("limita a máximo 5 passkeys por usuario; lod emas si lo apruebo", sic). The reset rule follows D18: whoever controlled the account before the reset loses a passkey they registered |
 
 ## 6. Functional requirements
 
@@ -127,7 +128,7 @@ Go backend developers building services (monoliths or microservices) who need au
 ### 6.8 Audit logs
 
 - **FR-34** `AuditSink` interface; default implementation writes structured logs through `log/slog` to stdout.
-- **FR-35** Event types (initial list): `register`, `login.success`, `login.failure`, `logout`, `token.refresh`, `token.revoke`, `password.reset.requested`, `password.reset.completed`, `password.changed`, `oauth.login`, `oauth.link`, `authz.denied`, `ratelimit.exceeded`. OAuth sign-ins are `login.success` with `method: oauth` and `provider` rather than a separate `oauth.login` event (M7).
+- **FR-35** Event types (initial list): `register`, `login.success`, `login.failure`, `logout`, `token.refresh`, `token.revoke`, `password.reset.requested`, `password.reset.completed`, `password.changed`, `oauth.login`, `oauth.link`, `authz.denied`, `ratelimit.exceeded`. OAuth sign-ins are `login.success` with `method: oauth` and `provider` rather than a separate `oauth.login` event (M7). Passkey sign-ins are `login.success` with `method: passkey`; `passkey.register` and `passkey.delete` record changes to a user's passkeys (M8).
 - **FR-36** Each event includes timestamp, event type, outcome, user ID (if known), client IP, user agent, request ID and non-sensitive metadata.
 - **FR-37** Passwords, tokens, session IDs, reset tokens and OAuth codes are **never** logged.
 
@@ -223,6 +224,8 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 | POST | `/magic-link/verify` | both | Sign in with a link token |
 | POST | `/passkeys/register/begin`, `/passkeys/register/finish` | both | Add a passkey (signed in) |
 | POST | `/passkeys/login/begin`, `/passkeys/login/finish` | both | Sign in with a passkey |
+| GET | `/passkeys` | both | List your passkeys (signed in) |
+| DELETE | `/passkeys/{id}` | both | Delete one of your passkeys (signed in) |
 
 ## 10. Data model (managed mode, indicative)
 
@@ -232,6 +235,7 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 - `sessions(id_hash, user_id, created_at, expires_at, last_seen_at, user_agent, ip)`
 - `refresh_tokens(id_hash, user_id, created_at, expires_at, revoked_at, user_agent, ip)`
 - `password_reset_tokens(id_hash, user_id, created_at, expires_at, used_at)`
+- `passkeys(id, user_id, data, created_at, last_used_at)` (M8; `id` is the WebAuthn credential ID, `data` the verifier's credential record)
 
 Migrations are shipped as plain SQL files, usable with any migration tool.
 

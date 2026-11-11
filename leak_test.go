@@ -2,6 +2,7 @@ package goauth_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -170,6 +171,64 @@ func TestNoOAuthSecretsInAuditEventsOrLogs(t *testing.T) {
 				}
 				if strings.Contains(logs.String(), s) {
 					t.Errorf("logs contain a secret %q", s)
+				}
+			}
+		})
+	}
+}
+
+// FR-37: passkey sessions, challenges and credential data never reach an
+// audit event or a log line.
+func TestNoPasskeySecretsInAuditEventsOrLogs(t *testing.T) {
+	for name, strategy := range strategies {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			sink := &recordingSink{}
+			e := passkeyEnv(t, strategy, withAudit(sink), func(c *goauth.Config) {
+				c.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				c.RateLimits.PasskeyPerIP = goauth.Limit{Requests: -1}
+			})
+			e.register(t, "ada@example.com")
+			cred := e.credFor(t, strategy, "ada@example.com")
+			var secrets []string
+			// ceremony runs one begin and finish, keeping the session and
+			// challenge, and replays the finish.
+			ceremony := func(kind string, resp func(challenge string) fakeResponse, opts ...reqOpt) *httptest.ResponseRecorder {
+				session, options := e.begin(t, "/auth/passkeys/"+kind+"/begin", opts...)
+				challenge := options["challenge"].(string)
+				secrets = append(secrets, session, challenge)
+				w := e.finish(t, "/auth/passkeys/"+kind+"/finish", session, resp(challenge), opts...)
+				e.finish(t, "/auth/passkeys/"+kind+"/finish", session, resp(challenge), opts...)
+				return w
+			}
+
+			const keyID = "credential-record-key-1"
+			wantStatus(t, ceremony("register", func(c string) fakeResponse {
+				return fakeResponse{ID: keyID, Challenge: c}
+			}, cred), http.StatusCreated)
+			ceremony("register", func(string) fakeResponse { return fakeResponse{ID: "key-2", Challenge: "wrong"} }, cred)
+			handle := base64.RawURLEncoding.EncodeToString([]byte(e.me(t, cred)["user_id"].(string)))
+			w := ceremony("login", func(c string) fakeResponse {
+				return fakeResponse{ID: keyID, Challenge: c, UserHandle: handle, Counter: 1}
+			})
+			if strategy == goauth.StrategyJWT {
+				tok := decode(t, w)
+				secrets = append(secrets, tok["access_token"].(string), tok["refresh_token"].(string))
+			} else {
+				secrets = append(secrets, sessionCookie(t, w).Value)
+			}
+			ceremony("login", func(c string) fakeResponse { // a replayed counter: logged at Warn
+				return fakeResponse{ID: keyID, Challenge: c, UserHandle: handle, Counter: 1}
+			})
+
+			events := fmt.Sprintf("%+v", sink.take())
+			if !strings.Contains(events, "passkey.register") || !strings.Contains(events, "login.success") ||
+				!strings.Contains(logs.String(), "possible cloned passkey") {
+				t.Fatalf("flows did not run: events %s; logs %s", events, logs.String())
+			}
+			for _, s := range secrets {
+				if strings.Contains(events, s) || strings.Contains(logs.String(), s) {
+					t.Errorf("secret %q in events or logs", s)
 				}
 			}
 		})

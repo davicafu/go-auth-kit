@@ -92,7 +92,7 @@ Non-goals:
 - [x] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
 - [x] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
 - [x] T4 S1: Postgres `PasskeyStore` (migration `0004`).
-- [ ] T5: README, example, leak guard extension, PRODUCT_SPEC.
+- [x] T5: README, example, leak guard extension, PRODUCT_SPEC.
 
 ## Log
 
@@ -108,3 +108,5 @@ Non-goals:
   - Mutations: all killed after the ceremony-result and reset-when-off tests; a redundant `LastUsedAt` reset was removed.
 - L6 (2026-11-11) T3: `passkey` module, RED (no package), GREEN with a software authenticator (ES256, `none` attestation) covering registration and discoverable login, wrong origin and RP ID, missing user verification, another ceremony's challenge, another user's ceremony, another key, unknown credential and handle, lookup failures kept apart from verification failures, a replayed counter (`ErrPasskeyCloned`) and a counter that stays at zero (synced passkeys, allowed). Mutations all killed after a two-passkey lookup was added; the module no longer sets `UserID`, which the core owns.
 - L7 (2026-11-11) govulncheck in every module now reports GO-2026-6859 (`net/http` `MaxBytesReader` header race, fixed in go1.27.4) against the local go1.27.3 toolchain. It is in the standard library, reached by `decodeJSON` in the core too; the fix is building with go1.27.4 or later. Not a code change.
+- L8 (2026-11-11) T4 done (f5c07af): Postgres `PasskeyStore` passes `TestPasskeyStore`; owner and order mutations killed.
+- L9 (2026-11-11) T5: the module now keeps only the text of go-webauthn errors, because their debug info holds the expected and received challenges (RED with `%w`, GREEN with the text). `TestNoPasskeySecretsInAuditEventsOrLogs` covers sessions, challenges and tokens in both strategies, and fails when a session or the options are logged. README (Passkeys section, rate limit, events, storage), PRODUCT_SPEC (D19, FR-35, endpoints, data model) updated. Final checks: tests with `-race` green in core, oauth, passkey, postgres and redis; golangci-lint and gosec 0 in all five; govulncheck reports only GO-2026-6859 of the local go1.27.3 standard library (L7).
