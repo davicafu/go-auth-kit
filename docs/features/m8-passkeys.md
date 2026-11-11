@@ -90,7 +90,7 @@ Non-goals:
 
 - [x] T1 S1: `OneTimeToken.Data` (memory, Redis, Postgres `0004`), plus the `PasskeyStore` port, contract suite and memory store.
 - [x] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
-- [ ] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
+- [x] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
 - [ ] T4 S1: Postgres `PasskeyStore` (migration `0004`).
 - [ ] T5: README, example, leak guard extension, PRODUCT_SPEC.
 
@@ -106,3 +106,5 @@ Non-goals:
   - `PasskeyStore` set with passkeys off still makes a reset remove passkeys, so turning passkeys back on does not revive a squatter's passkey.
   - The limit of 5 is checked at begin and again at finish. Two finishes of the same user racing can still pass it; each needs its own verified authenticator response and a rate-limited session, so this is accepted rather than adding a store-level count.
   - Mutations: all killed after the ceremony-result and reset-when-off tests; a redundant `LastUsedAt` reset was removed.
+- L6 (2026-11-11) T3: `passkey` module, RED (no package), GREEN with a software authenticator (ES256, `none` attestation) covering registration and discoverable login, wrong origin and RP ID, missing user verification, another ceremony's challenge, another user's ceremony, another key, unknown credential and handle, lookup failures kept apart from verification failures, a replayed counter (`ErrPasskeyCloned`) and a counter that stays at zero (synced passkeys, allowed). Mutations all killed after a two-passkey lookup was added; the module no longer sets `UserID`, which the core owns.
+- L7 (2026-11-11) govulncheck in every module now reports GO-2026-6859 (`net/http` `MaxBytesReader` header race, fixed in go1.27.4) against the local go1.27.3 toolchain. It is in the standard library, reached by `decodeJSON` in the core too; the fix is building with go1.27.4 or later. Not a code change.
