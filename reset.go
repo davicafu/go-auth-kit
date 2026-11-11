@@ -122,6 +122,12 @@ func (a *Auth) resetPassword(ctx context.Context, token, password string) (strin
 			return u.ID, fmt.Errorf("goauth: delete oauth identities: %w", err)
 		}
 	}
+	// Passkeys too, for the same reason.
+	if a.passkeyStore != nil {
+		if err := a.passkeyStore.DeleteAllForUser(ctx, u.ID); err != nil {
+			return u.ID, fmt.Errorf("goauth: delete passkeys: %w", err)
+		}
+	}
 	if err := a.endAllForUser(ctx, u.ID); err != nil {
 		return u.ID, err
 	}

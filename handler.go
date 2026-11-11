@@ -48,6 +48,15 @@ func (a *Auth) Handler() http.Handler {
 			mux.HandleFunc("POST /oauth/{provider}/exchange", a.handleOAuthExchange)
 		}
 	}
+	if a.ceremony != nil {
+		signedIn := func(h http.HandlerFunc) http.Handler { return a.requireIdentity(h) }
+		mux.Handle("POST /passkeys/register/begin", signedIn(a.handlePasskeyRegisterBegin))
+		mux.Handle("POST /passkeys/register/finish", signedIn(a.handlePasskeyRegisterFinish))
+		mux.HandleFunc("POST /passkeys/login/begin", a.handlePasskeyLoginBegin)
+		mux.HandleFunc("POST /passkeys/login/finish", a.handlePasskeyLoginFinish)
+		mux.Handle("GET /passkeys", signedIn(a.handlePasskeyList))
+		mux.Handle("DELETE /passkeys/{id}", signedIn(a.handlePasskeyDelete))
+	}
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

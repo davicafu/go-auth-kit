@@ -24,6 +24,8 @@ const (
 	EventResetCompleted    = "password.reset.completed"
 	EventMagicLinkRequest  = "magic_link.requested"
 	EventOAuthLink         = "oauth.link"
+	EventPasskeyRegister   = "passkey.register"
+	EventPasskeyDelete     = "passkey.delete"
 )
 
 // Audit event outcomes.

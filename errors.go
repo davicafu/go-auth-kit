@@ -67,4 +67,13 @@ var (
 	// ErrPasskeyNotFound is returned by PasskeyStore when the user has no
 	// passkey with that ID.
 	ErrPasskeyNotFound = errors.New("goauth: passkey not found")
+
+	// ErrInvalidPasskey is wrapped by a PasskeyCeremony for a response that
+	// fails verification.
+	ErrInvalidPasskey = errors.New("goauth: passkey verification failed")
+
+	// ErrPasskeyCloned is wrapped by a PasskeyCeremony for a sign-in whose
+	// signature counter did not increase: the authenticator may have been
+	// cloned.
+	ErrPasskeyCloned = errors.New("goauth: passkey signature counter did not increase")
 )

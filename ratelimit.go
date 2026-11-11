@@ -118,6 +118,8 @@ type RateLimits struct {
 	// OAuthPerIP limits the OAuth start, link, callback and exchange
 	// endpoints together.
 	OAuthPerIP Limit // default 14 per minute
+	// PasskeyPerIP limits every /passkeys endpoint together.
+	PasskeyPerIP Limit // default 14 per minute
 }
 
 // Default limits, used for zero fields of RateLimits.
@@ -131,6 +133,7 @@ var (
 	DefaultEmailLinkPerEmail = Limit{Requests: 3, Window: time.Hour}
 	DefaultTokenUsePerIP     = Limit{Requests: 14, Window: time.Minute}
 	DefaultOAuthPerIP        = Limit{Requests: 14, Window: time.Minute}
+	DefaultPasskeyPerIP      = Limit{Requests: 14, Window: time.Minute}
 )
 
 func resolveRateLimits(l RateLimits) (RateLimits, error) {
@@ -147,6 +150,7 @@ func resolveRateLimits(l RateLimits) (RateLimits, error) {
 		{"EmailLinkPerEmail", &l.EmailLinkPerEmail, DefaultEmailLinkPerEmail},
 		{"TokenUsePerIP", &l.TokenUsePerIP, DefaultTokenUsePerIP},
 		{"OAuthPerIP", &l.OAuthPerIP, DefaultOAuthPerIP},
+		{"PasskeyPerIP", &l.PasskeyPerIP, DefaultPasskeyPerIP},
 	} {
 		switch {
 		case *f.l == Limit{}:

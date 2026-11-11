@@ -65,10 +65,10 @@ Non-goals:
 - P6. Endpoints. All bodies are JSON. Every endpoint except login is signed in.
   - `POST /passkeys/register/begin` and `/passkeys/register/finish` (the finish answers `201 {"id"}`).
   - `POST /passkeys/login/begin` and `/passkeys/login/finish`. The finish signs in like `/login`.
-  - `GET /passkeys` lists `{id, created_at, last_used_at}`.
+  - `GET /passkeys` answers `{"passkeys": [{id, created_at, last_used_at}]}`, oldest first; `last_used_at` is null until the first sign-in.
   - `DELETE /passkeys/{id}` answers `204`.
   - The `id` is base64url.
-  - Errors: `400 invalid_session`, `400 invalid_passkey` (verification failed), `409 passkey_limit`, `401 invalid_credentials` (login: unknown passkey, disabled account or failed verification, all with the same answer).
+  - Errors: `400 invalid_session` (unknown, used, expired, or begun by another user), `400 invalid_passkey` (verification failed), `403 account_disabled` (registration), `409 passkey_limit`, `409 passkey_exists` (the credential ID is registered already), `401 invalid_credentials` (login: unknown passkey, disabled account or failed verification, all with the same answer), `404 not_found` (delete).
 - P7. Rate limit: `RateLimits.PasskeyPerIP` defaults to 14 per minute, for every `/passkeys` endpoint together.
 - P8. Events:
   - `login.success` and `login.failure` with `method: passkey`.
@@ -89,7 +89,7 @@ Non-goals:
 ## Tasks
 
 - [x] T1 S1: `OneTimeToken.Data` (memory, Redis, Postgres `0004`), plus the `PasskeyStore` port, contract suite and memory store.
-- [ ] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
+- [x] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
 - [ ] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
 - [ ] T4 S1: Postgres `PasskeyStore` (migration `0004`).
 - [ ] T5: README, example, leak guard extension, PRODUCT_SPEC.
@@ -99,3 +99,10 @@ Non-goals:
 - L1 (2026-11-11) User, on starting M8 after the M7 review fixes: "dale".
 - L2 (2026-11-11) Route: all tasks inline; one dependent chain, no writer trigger. Checked the `go-webauthn` v0.18.2 API: `BeginRegistration`/`FinishRegistration`, `BeginDiscoverableLogin`/`FinishPasskeyLogin` with a `DiscoverableUserHandler`, and `SessionData` (JSON-serializable).
 - L3 (2026-11-11) User, approving the design: "limita a máximo 5 passkeys por usuario; lod emas si lo apruebo" (sic). P4 limit changed from 10 to 5.
+- L4 (2026-11-11) T1 done (d1169c1): RED on the extended `TestOneTimeTokenStore` (Redis, Postgres: `Data` lost), GREEN after `data` in the Redis hash and migration `0004` (which also creates `goauth_passkeys`). `TestPasskeyStore` RED (build), GREEN on memory. Mutations on the memory passkey store all killed.
+- L5 (2026-11-11) T2: RED (build), GREEN on the first run. Decisions while implementing:
+  - The ceremony signals verification failures with `ErrInvalidPasskey` and a counter that did not increase with `ErrPasskeyCloned`; other errors answer 500.
+  - Login trusts only the store: the passkey that signs in is the one the lookup returned for that user, with only `Data` taken from the ceremony. A ceremony returning anything else is a 500 (`TestPasskey_CeremonyResultChecked`).
+  - `PasskeyStore` set with passkeys off still makes a reset remove passkeys, so turning passkeys back on does not revive a squatter's passkey.
+  - The limit of 5 is checked at begin and again at finish. Two finishes of the same user racing can still pass it; each needs its own verified authenticator response and a rate-limited session, so this is accepted rather than adding a store-level count.
+  - Mutations: all killed after the ceremony-result and reset-when-off tests; a redundant `LastUsedAt` reset was removed.

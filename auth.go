@@ -60,10 +60,16 @@ type Config struct {
 	OAuth OAuthConfig
 	// OAuthIdentities stores which provider accounts belong to which user.
 	OAuthIdentities OAuthIdentityStore
+	// Passkeys enables WebAuthn passkeys. Off while it has no Ceremony.
+	// Needs PasskeyStore and OneTimeTokens.
+	Passkeys PasskeyConfig
+	// PasskeyStore stores registered passkeys. When set, a password reset
+	// removes the user's passkeys, even with Passkeys off.
+	PasskeyStore PasskeyStore
 	// Mailer sends password-reset and magic-link emails.
 	Mailer Mailer
-	// OneTimeTokens stores password-reset and magic-link tokens, and OAuth
-	// state, link tickets and exchange codes.
+	// OneTimeTokens stores password-reset and magic-link tokens, OAuth
+	// state, link tickets and exchange codes, and passkey ceremony state.
 	OneTimeTokens OneTimeTokenStore
 	// Cookie configures StrategyCookie.
 	Cookie CookieConfig
@@ -140,14 +146,16 @@ type Auth struct {
 	limiter          RateLimiter
 	limits           RateLimits
 
-	reset      *emailLink // nil when password reset is off
-	magic      *emailLink // nil when magic links are off
-	mailer     Mailer
-	oneTime    OneTimeTokenStore
-	oauth      *oauthSetup // nil when OAuth is off
-	identities OAuthIdentityStore
-	sendSlots  chan struct{}
-	background backgroundWork
+	reset        *emailLink // nil when password reset is off
+	magic        *emailLink // nil when magic links are off
+	mailer       Mailer
+	oneTime      OneTimeTokenStore
+	oauth        *oauthSetup // nil when OAuth is off
+	identities   OAuthIdentityStore
+	ceremony     PasskeyCeremony // nil when passkeys are off
+	passkeyStore PasskeyStore
+	sendSlots    chan struct{}
+	background   backgroundWork
 
 	strategy Strategy
 	sessions SessionStore                // StrategyCookie
@@ -233,6 +241,9 @@ func New(cfg Config) (*Auth, error) {
 		return nil, err
 	}
 	if err := a.configureOAuth(cfg); err != nil {
+		return nil, err
+	}
+	if err := a.configurePasskeys(cfg); err != nil {
 		return nil, err
 	}
 	if err := a.configureStrategy(cfg); err != nil {
