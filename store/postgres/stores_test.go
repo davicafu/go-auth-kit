@@ -37,3 +37,9 @@ func TestOAuthIdentityStore(t *testing.T) {
 		return postgres.NewOAuthIdentityStore(newDB(t))
 	})
 }
+
+func TestPasskeyStore(t *testing.T) {
+	storetest.TestPasskeyStore(t, func(t *testing.T) goauth.PasskeyStore {
+		return postgres.NewPasskeyStore(newDB(t))
+	})
+}

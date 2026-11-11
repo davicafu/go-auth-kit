@@ -91,7 +91,7 @@ Non-goals:
 - [x] T1 S1: `OneTimeToken.Data` (memory, Redis, Postgres `0004`), plus the `PasskeyStore` port, contract suite and memory store.
 - [x] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
 - [x] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
-- [ ] T4 S1: Postgres `PasskeyStore` (migration `0004`).
+- [x] T4 S1: Postgres `PasskeyStore` (migration `0004`).
 - [ ] T5: README, example, leak guard extension, PRODUCT_SPEC.
 
 ## Log
