@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -40,16 +41,30 @@ func TestOneTimeTokenStore(t *testing.T, newStore func(t *testing.T) goauth.OneT
 	t.Run("a token is consumed once", func(t *testing.T) {
 		s := newStore(t)
 		want := token("h1", "reset", "u1")
+		want.Data = []byte{0, 1, 0xff, '{', '"'}
 		create(t, s, want)
 		got, err := s.Consume(ctx, "h1", "reset", now)
 		if err != nil {
 			t.Fatalf("Consume: %v", err)
 		}
 		if got.IDHash != want.IDHash || got.Purpose != want.Purpose || got.UserID != want.UserID ||
-			!got.CreatedAt.Equal(want.CreatedAt) || !got.ExpiresAt.Equal(want.ExpiresAt) {
+			!got.CreatedAt.Equal(want.CreatedAt) || !got.ExpiresAt.Equal(want.ExpiresAt) ||
+			!bytes.Equal(got.Data, want.Data) {
 			t.Fatalf("Consume = %+v, want %+v", got, want)
 		}
 		wantNotFound(t, s, "h1", "reset", now)
+	})
+
+	t.Run("a token without data has none", func(t *testing.T) {
+		s := newStore(t)
+		create(t, s, token("h1", "reset", "u1"))
+		got, err := s.Consume(ctx, "h1", "reset", now)
+		if err != nil {
+			t.Fatalf("Consume: %v", err)
+		}
+		if len(got.Data) != 0 {
+			t.Fatalf("Data = %q, want empty", got.Data)
+		}
 	})
 
 	t.Run("missing token", func(t *testing.T) {

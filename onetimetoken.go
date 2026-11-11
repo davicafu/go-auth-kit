@@ -11,14 +11,18 @@ const (
 	PurposeMagicLink     = "magic_link"
 )
 
-// OneTimeToken is a single-use token sent by email, for a password reset
-// or a magic link. Only the SHA-256 hash of the token is stored.
+// OneTimeToken is a single-use token: sent by email for a password reset
+// or a magic link, or held by the client between the two steps of an
+// OAuth or passkey flow. Only the SHA-256 hash of the token is stored.
 type OneTimeToken struct {
 	IDHash    string
-	Purpose   string // PurposePasswordReset or PurposeMagicLink
-	UserID    string
+	Purpose   string // for example PurposePasswordReset or PurposeMagicLink
+	UserID    string // empty when the flow has no user yet
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	// Data is optional state of the flow, stored and returned as is. Empty
+	// for email tokens; a passkey ceremony's challenge state otherwise.
+	Data []byte
 }
 
 // OneTimeTokenStore persists one-time tokens. Implementations must be safe

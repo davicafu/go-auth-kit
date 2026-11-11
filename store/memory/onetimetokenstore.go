@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ func (s *OneTimeTokenStore) Create(_ context.Context, t goauth.OneTimeToken) err
 	if _, ok := s.byHash[t.IDHash]; ok {
 		return errHashTaken
 	}
+	t.Data = bytes.Clone(t.Data)
 	s.byHash[t.IDHash] = t
 	return nil
 }

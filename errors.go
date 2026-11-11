@@ -59,4 +59,12 @@ var (
 	// ErrIdentityTaken reports that the provider account is already linked
 	// to a user.
 	ErrIdentityTaken = errors.New("goauth: oauth identity already linked")
+
+	// ErrPasskeyExists is returned by PasskeyStore.Create for a credential
+	// ID that is already registered.
+	ErrPasskeyExists = errors.New("goauth: passkey already registered")
+
+	// ErrPasskeyNotFound is returned by PasskeyStore when the user has no
+	// passkey with that ID.
+	ErrPasskeyNotFound = errors.New("goauth: passkey not found")
 )

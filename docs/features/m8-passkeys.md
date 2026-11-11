@@ -1,0 +1,101 @@
+# M8 Passkeys
+
+Objective: opt-in WebAuthn passkeys. A signed-in user registers passkeys, and anyone signs in with one (discoverable credentials). The WebAuthn library lives in a nested module (PRODUCT_SPEC.md §6.9, FR-40, FR-41, D17, M8).
+Branch: `feat/m8-passkeys` (from `feat/m7-oauth`). Test runner: `go test -race ./...` in each module, with Postgres and Redis from `compose.yaml`. Delivery: local commits only, no push.
+
+## Scope
+
+In scope:
+
+- **The core port.** `PasskeyCeremony` is the WebAuthn verification step, implemented by a nested module `goauth/passkey` with `github.com/go-webauthn/webauthn` v0.18.2 (2026-09-19, go 1.26.0).
+- **The store port.** `PasskeyStore`, with memory and Postgres adapters and a `storetest` contract suite.
+- **Endpoints.** Registration and login, plus listing and deleting one's own passkeys.
+- **Policy.** Rate limit, audit events, and removal of all passkeys on password reset.
+
+Non-goals:
+
+- Passkeys as a second factor (MFA), conditional UI (autofill) mediation, attestation and metadata (MDS) checks, and renaming passkeys.
+- A Redis passkey store. Passkeys are durable data, like OAuth identities.
+- Sign-up with a passkey. A passkey is added to an existing, signed-in account.
+
+## Specs
+
+- S1 (FR-40) "Opt-in WebAuthn passkeys: a signed-in user can register passkeys, and a user can sign in with one (discoverable credentials), issuing a session or tokens per the configured strategy."
+- S2 (FR-41) "Passkey support lives in its own nested module, so the core does not depend on a WebAuthn library."
+- S3 (D17) User, 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). A method that is not configured has no endpoints.
+- S4 (FR-30, FR-35, FR-37) The endpoints are rate limited, the flows are audited, and no challenge or credential secret is ever logged.
+
+## Decisions (approved 2026-11-11)
+
+### Architecture
+
+- P1. The core owns the flow and the library only verifies, as with OAuth (M7). The core keeps HTTP, storage, ceremony state, limits, events and sign-in, and the nested module is small. The core port is:
+  - `BeginRegistration(ctx, PasskeyUser, existing []Passkey) (options json.RawMessage, state []byte, err error)`
+  - `FinishRegistration(ctx, PasskeyUser, existing []Passkey, state, response []byte) (Passkey, error)`
+  - `BeginLogin(ctx) (options json.RawMessage, state []byte, err error)`
+  - `FinishLogin(ctx, state, response []byte, lookup func(userHandle []byte) (userID string, passkeys []Passkey, err error)) (userID string, used Passkey, err error)`
+  - `PasskeyUser` holds `ID`, `Email` and `Handle`. The handle is the WebAuthn user handle: the user ID's bytes, opaque, never the email.
+  - `state` is the library's session data, opaque to the core.
+  - `passkey.New(passkey.Config{RPID, RPDisplayName, RPOrigins})` returns the ceremony.
+- P2. Ceremony state reuses one-time tokens. `OneTimeToken` gains an optional `Data []byte` field: in memory, in Redis, and in Postgres through migration `0004`, which adds a nullable `data bytea` column, so existing rows keep working.
+  - **Begin** returns `{"session": <random token>, "options": <PublicKeyCredential*Options>}`. The token is stored hashed, with purpose `passkey_register` (holding the user ID) or `passkey_login`, the state in `Data`, and a 5-minute lifetime.
+  - **Finish** takes `{"session", "credential"}` and consumes the session once.
+  - **Registration** also requires the signed-in user to be the one who began it.
+
+### Storage and policy
+
+- P3. `PasskeyStore` (core port):
+  - `Create(ctx, Passkey) error` returns `ErrPasskeyExists` for a duplicate credential ID.
+  - `ListForUser(ctx, userID) ([]Passkey, error)`.
+  - `Update(ctx, Passkey) error` stores `Data` and `LastUsedAt`, which change on every login (the signature counter).
+  - `Delete(ctx, userID, id) error` returns `ErrPasskeyNotFound` when the user has no such passkey.
+  - `DeleteAllForUser(ctx, userID) error`.
+  - `Passkey` holds `ID []byte` (the credential ID), `UserID`, `Data []byte` (the library's credential record, opaque to the core), `CreatedAt` and `LastUsedAt`.
+  - Postgres: migration `0004`, table `goauth_passkeys`, primary key `id`, with an index on `user_id`.
+- P4. Security policy:
+  - User verification required (a PIN or biometric, since the passkey is the only factor), and discoverable credentials required.
+  - A login whose signature counter goes backwards (a possible cloned authenticator) is refused, and logged at Warn.
+  - A disabled account cannot register or sign in.
+  - At most 5 passkeys per user.
+  - **A password reset deletes every passkey of the user,** for the same reason as OAuth links (D18): whoever registered the email first could otherwise keep a passkey after the owner recovers the account.
+- P5. Configuration. `Config.Passkeys PasskeyConfig{Ceremony PasskeyCeremony}` plus `Config.PasskeyStore`. Passkeys are on when `Ceremony` is set, which also requires `PasskeyStore` and `OneTimeTokens`. With passkeys off there are no endpoints.
+
+### Endpoints, limits and events
+
+- P6. Endpoints. All bodies are JSON. Every endpoint except login is signed in.
+  - `POST /passkeys/register/begin` and `/passkeys/register/finish` (the finish answers `201 {"id"}`).
+  - `POST /passkeys/login/begin` and `/passkeys/login/finish`. The finish signs in like `/login`.
+  - `GET /passkeys` lists `{id, created_at, last_used_at}`.
+  - `DELETE /passkeys/{id}` answers `204`.
+  - The `id` is base64url.
+  - Errors: `400 invalid_session`, `400 invalid_passkey` (verification failed), `409 passkey_limit`, `401 invalid_credentials` (login: unknown passkey, disabled account or failed verification, all with the same answer).
+- P7. Rate limit: `RateLimits.PasskeyPerIP` defaults to 14 per minute, for every `/passkeys` endpoint together.
+- P8. Events:
+  - `login.success` and `login.failure` with `method: passkey`.
+  - New `passkey.register` and `passkey.delete` events, with the outcome.
+  - `token.revoke` is unchanged on reset.
+  - Challenges, session tokens and credential data are never logged.
+
+## Seams under test
+
+| Seam | Catches | Misses |
+|------|---------|--------|
+| `storetest.TestPasskeyStore` and the extended `TestOneTimeTokenStore` (`Data`) against memory, Postgres and Redis | Duplicate ID, per-user isolation, update, delete ownership, `Data` round trip | — |
+| `a.Handler()` via `httptest`, with a fake `PasskeyCeremony` and both strategies | Session single use and expiry, registration bound to its user, the limit of 5, login, disabled accounts, reset removing passkeys, list and delete ownership, rate limit, events, endpoints absent when off | Real WebAuthn verification |
+| `passkey` module against a software authenticator in the tests (ES256, `none` attestation) | Real registration and login through `go-webauthn`, user verification required, wrong origin or RP ID, wrong challenge, counter going backwards | Real browsers and hardware |
+| `goauth.New` | Missing stores | — |
+| Leak guard (E10), extended | Session tokens, challenges and credential data never in events or logs | — |
+
+## Tasks
+
+- [x] T1 S1: `OneTimeToken.Data` (memory, Redis, Postgres `0004`), plus the `PasskeyStore` port, contract suite and memory store.
+- [ ] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
+- [ ] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
+- [ ] T4 S1: Postgres `PasskeyStore` (migration `0004`).
+- [ ] T5: README, example, leak guard extension, PRODUCT_SPEC.
+
+## Log
+
+- L1 (2026-11-11) User, on starting M8 after the M7 review fixes: "dale".
+- L2 (2026-11-11) Route: all tasks inline; one dependent chain, no writer trigger. Checked the `go-webauthn` v0.18.2 API: `BeginRegistration`/`FinishRegistration`, `BeginDiscoverableLogin`/`FinishPasskeyLogin` with a `DiscoverableUserHandler`, and `SessionData` (JSON-serializable).
+- L3 (2026-11-11) User, approving the design: "limita a máximo 5 passkeys por usuario; lod emas si lo apruebo" (sic). P4 limit changed from 10 to 5.

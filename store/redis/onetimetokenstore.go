@@ -39,7 +39,8 @@ func (s *OneTimeTokenStore) Create(ctx context.Context, t goauth.OneTimeToken) e
 		"purpose", t.Purpose,
 		"user_id", t.UserID,
 		"created_at", formatTime(t.CreatedAt),
-		"expires_at", formatTime(t.ExpiresAt))
+		"expires_at", formatTime(t.ExpiresAt),
+		"data", string(t.Data))
 }
 
 // consumeScript deletes the token and its index entry and returns its
@@ -71,6 +72,9 @@ func (s *OneTimeTokenStore) Consume(ctx context.Context, idHash, purpose string,
 		h[res[i]] = res[i+1]
 	}
 	t := goauth.OneTimeToken{IDHash: idHash, Purpose: purpose, UserID: h["user_id"]}
+	if d := h["data"]; d != "" {
+		t.Data = []byte(d)
+	}
 	if err := parseTimes(h, map[string]*time.Time{"created_at": &t.CreatedAt, "expires_at": &t.ExpiresAt}); err != nil {
 		return goauth.OneTimeToken{}, err
 	}
