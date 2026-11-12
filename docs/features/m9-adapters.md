@@ -51,7 +51,7 @@ Checked against the framework sources (chi v5.5.0, gin v1.12.0, echo v4.16.4 and
 
 - [x] T1 S1 S2 S4: `adapters/gin` module, with tests.
 - [x] T2 S3 S4: example modules for net/http, chi, gin and echo, with tests.
-- [ ] T3 S3 S5: README (real API, layout, mounting rule), CHANGELOG, godoc pass, release checklist.
+- [x] T3 S3 S5: README (real API, layout, mounting rule), CHANGELOG, godoc pass, release checklist.
 
 ## Log
 
@@ -60,3 +60,4 @@ Checked against the framework sources (chi v5.5.0, gin v1.12.0, echo v4.16.4 and
 - L3 (2026-11-12) User, approving the design: "si, me parece perfecto".
 - L4 (2026-11-12) T1: `adapters/gin`, RED (no package), GREEN. Tests per strategy: identity reaches gin handlers; 401, 403 (role and permission) and the CSRF refusal abort the chain (recorded handlers prove no later one runs). Mutations killed: no `Abort`, inverted `Abort`, no `c.Request` update, and `c.Next()` outside `next` (pinned by an ordering test, since goauth's own middleware cannot tell). govulncheck found GO-2026-5676 reachable through gin v1.12.0's `quic-go` v0.59.0; the module requires `quic-go` v0.59.1 and `golang.org/x/net` v0.62.0 (GO-2026-6866, not reachable) so users get the fixed versions.
 - L5 (2026-11-12) T2: examples for net/http (cookie and JWT, plus JWKS), chi v5.5.0, gin v1.12.0 (through `adapters/gin`) and echo v5.4.5, each a nested module with `routes(*goauth.Auth) http.Handler` and an `httptest` test: health, 401 anonymous, register and login through the mounted handler, identity at `/api/me`, 403 then 200 at `/api/admin` after `AssignRole`, and a cross-site POST to `/auth/logout` refused (CSRF). Removing the protection in each example fails its test (mutations killed). The gin example resolves `quic-go` v0.59.1 and `x/net` v0.62.0 through the adapter's requirements. gosec G101 on the test password is a fixture, marked `#nosec`.
+- L6 (2026-11-12) T3: README "Target API" and "Project layout (planned)" replaced with the real framework table, the gin adapter, the mounting rule and the module layout; status set to release candidate. CHANGELOG with the unreleased v1.0.0 entry; checking it against the code found that refresh tokens are not rotated, so it says so. `docs/RELEASING.md` lists the six modules and tags, and the step that replaces each nested module's `replace` with `require github.com/davicafu/goauth v1.0.0` before tagging it. Godoc: an `go/ast` scan of every non-test package (checked first on a probe with a missing comment) found no undocumented exported identifier; every module has a package comment. PRODUCT_SPEC G4, D2 and M9 updated to the approved design. `go vet` clean in all ten modules. No tag created.

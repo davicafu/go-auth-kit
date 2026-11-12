@@ -14,7 +14,7 @@
 - G1. One module, two strategies (cookie sessions / JWT + refresh), selected by configuration.
 - G2. Secure defaults: the default configuration should be safe to run in production.
 - G3. Storage-agnostic core: all persistence behind interfaces, with Postgres, Redis and in-memory implementations.
-- G4. Works with `net/http` and ships adapters for chi, gin and echo.
+- G4. Works with `net/http`, chi, gin and echo: chi and echo run its `net/http` middleware natively, and gin has an adapter module (M9).
 - G5. Works both for services that want the module to own users and for services that already have their own user model.
 - G6. Auditable: security events are emitted in a structured way.
 
@@ -36,7 +36,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | # | Decision | Notes |
 |---|----------|-------|
 | D1 | Deliverables: `README.md` + `PRODUCT_SPEC.md` | Separate files |
-| D2 | HTTP layer: `net/http` core + adapters for chi, gin, echo | Core must not depend on any framework |
+| D2 | HTTP layer: `net/http` core; an adapter only where a framework cannot run `net/http` middleware (gin), tested examples for chi and echo | Core must not depend on any framework. Decided 2026-11-12 (M9): chi and echo need no wrapper, so a module for them would add nothing |
 | D3 | Persistence: interfaces + Postgres, Redis and in-memory implementations | |
 | D4 | User management: both modes, selectable by config | Managed mode and external-identity mode |
 | D5 | Audit: `AuditSink` interface + `slog` (stdout) implementation | Other sinks can be added by users |
@@ -266,7 +266,7 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 6. **M6 Email tokens:** password reset and magic link, `Mailer` interface, single-use token stores.
 7. **M7 OAuth:** GitHub, Google, provider interface.
 8. **M8 Passkeys:** WebAuthn registration and login, nested module.
-9. **M9 Adapters and docs:** chi, gin, echo adapters, examples, documentation, v1.0 release.
+9. **M9 Adapters and docs:** gin adapter, tested examples for net/http, chi, gin and echo, documentation, v1.0 release preparation (tagging is the maintainer's step, see docs/RELEASING.md).
 10. **M10 Standalone server (post-v1, D14):** `cmd/goauth-server` in its own module: environment configuration, Postgres/Redis wiring, CORS, Dockerfile, OpenAPI description of the HTTP API.
 
 ## 14. Open questions

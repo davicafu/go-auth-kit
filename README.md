@@ -4,7 +4,7 @@
 
 `goauth` is a drop-in foundation for secure authentication, so you stop reimplementing the same patterns in every service. Pick a strategy (cookie sessions or JWT access + refresh tokens), plug in your storage, mount the handlers, and get RBAC, OAuth login, password reset, rate limiting and audit logs out of the box.
 
-> **Status:** draft / pre-v1. The API shown here is the *target* API and may change. See [PRODUCT_SPEC.md](./PRODUCT_SPEC.md) for the full scope and design decisions.
+> **Status:** release candidate for v1.0.0 (not tagged yet). From v1.0 the public API follows semantic versioning. See [PRODUCT_SPEC.md](./PRODUCT_SPEC.md) for the full scope and design decisions, and [CHANGELOG.md](./CHANGELOG.md).
 >
 > The license is still to be defined.
 
@@ -22,7 +22,7 @@
 - **Two user-management modes**
   - *Managed*: the module owns registration, credentials (bcrypt) and the users table
   - *External identity*: your service owns users; the module only validates credentials/identities and issues sessions or tokens
-- **Framework-friendly**: built on `net/http`, with adapters for chi, gin and echo
+- **Framework-friendly**: built on `net/http`; works with chi and echo as it is, and with gin through a one-function adapter
 - **Pluggable storage** through interfaces, with Postgres, Redis and in-memory implementations
 
 ## Installation
@@ -33,7 +33,7 @@ go get github.com/davicafu/goauth
 
 Requires Go 1.26+.
 
-## Quickstart (works today, in-memory stores)
+## Quickstart (in-memory stores)
 
 ```go
 key, _ := rsa.GenerateKey(rand.Reader, 2048) // in production, load a persistent key
@@ -265,19 +265,34 @@ await post("/auth/passkeys/register/finish", { session: begin.session, credentia
 - **Errors.** `400 invalid_session`, `400 invalid_passkey` (registration failed verification), `403 account_disabled`, `409 passkey_exists`, and `401 invalid_credentials` for every failed sign-in (unknown passkey, disabled account, failed verification).
 - **A password reset removes every passkey of the user,** and voids pending registrations, like linked provider accounts. Set `PasskeyStore` even while passkeys are off, so they stay removed if you turn passkeys on again.
 
-## Target API (later milestones)
+## Frameworks
 
-Framework adapters (M9):
+goauth is `net/http`: `a.Handler()` is an `http.Handler`, and `Authenticate`, `RequireRole`, `RequirePermission` and their `All` variants are `func(http.Handler) http.Handler` middleware. Handlers read the user with `goauth.FromContext(r.Context())`. Each framework below has a runnable, tested example in [`examples/`](./examples).
 
-```go
-import goauthchi "github.com/davicafu/goauth/adapters/chi"
+| Framework | Mount the endpoints | Protect routes | Example |
+|---|---|---|---|
+| `net/http` | `mux.Handle("/auth/", http.StripPrefix("/auth", a.Handler()))` | `a.Authenticate(a.RequireRole("admin")(h))` | [`examples/nethttp`](./examples/nethttp) |
+| chi | `r.Mount("/auth", http.StripPrefix("/auth", a.Handler()))` | `r.Use(a.Authenticate)`, `r.With(a.RequireRole("admin"))` | [`examples/chi`](./examples/chi) |
+| echo (v4, v5) | `e.Any("/auth/*", echo.WrapHandler(http.StripPrefix("/auth", a.Handler())))` | `echo.WrapMiddleware(a.Authenticate)` | [`examples/echo`](./examples/echo) |
+| gin | `r.Any("/auth/*path", gin.WrapH(http.StripPrefix("/auth", a.Handler())))` | `goauthgin.Middleware(a.Authenticate)` | [`examples/gin`](./examples/gin) |
 
-r := chi.NewRouter()
-r.Mount("/auth", goauthchi.Handler(a))
-r.With(goauthchi.Authenticate(a), goauthchi.RequireRole(a, "admin")).Get("/admin", adminHandler)
+chi and echo need no adapter: they run `net/http` middleware natively (echo through `WrapMiddleware`, which stops the chain when goauth answers 401 or 403). gin only wraps handlers, so it has a small adapter module:
+
+```bash
+go get github.com/davicafu/goauth/adapters/gin
 ```
 
-Equivalent adapters live in `adapters/gin` and `adapters/echo`.
+```go
+import goauthgin "github.com/davicafu/goauth/adapters/gin"
+
+api := r.Group("/api", goauthgin.Middleware(a.Authenticate))
+api.GET("/admin", goauthgin.Middleware(a.RequireRole("admin")), adminHandler)
+// in a handler: id, _ := goauth.FromContext(c.Request.Context())
+```
+
+`goauthgin.Middleware` aborts the gin chain when goauth refuses a request, so no later handler runs.
+
+**Where you mount it matters.** Mount the handler under one prefix and strip it, as above. Set `Cookie.Path` (cookie strategy), `OAuth.CallbackURL` and the email link URLs to match that public prefix.
 
 ## Auth strategies
 
@@ -390,21 +405,20 @@ Every event also carries its time, user ID (when known), client IP, user agent a
 - Passkeys require user verification and discoverable credentials; a signature counter that does not increase is refused.
 - Tokens and session IDs are generated with `crypto/rand` and stored hashed.
 
-## Project layout (planned)
+## Project layout
+
+Each directory with its own `go.mod` is a separate module, so importing the core pulls in no framework, database driver, OAuth or WebAuthn library.
 
 ```
-goauth/
-  *.go               public API, ports and core services (package goauth)
-  storetest/         contract test suites shared by all store implementations
-  httpx/             net/http handlers and middleware
-  adapters/          chi, gin, echo
-  oauth/             GitHub, Google providers
-  passkey/           WebAuthn ceremony (go-webauthn)
-  store/
-    postgres/
-    redis/
-    memory/
-  examples/
+goauth/                 package goauth: public API, ports, net/http handlers and middleware
+  storetest/            contract test suites shared by all store implementations
+  store/memory/         in-memory stores (tests, development)
+  store/postgres/       module: Postgres stores and SQL migrations
+  store/redis/          module: Redis stores and rate limiter
+  oauth/                module: GitHub and Google providers
+  passkey/              module: WebAuthn ceremony (go-webauthn)
+  adapters/gin/         module: gin adapter
+  examples/             modules: net/http, chi, gin and echo examples, each with a test
 ```
 
 ## Roadmap
