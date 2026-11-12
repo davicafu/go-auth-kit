@@ -33,6 +33,19 @@ go get github.com/davicafu/goauth
 
 Requires Go 1.26+.
 
+## Try it in the browser
+
+[`examples/demo`](./examples/demo) is a page that drives every flow: register and sign in, roles, passkeys, password reset and magic links (the emails appear in an on-page outbox), and GitHub sign-in when you give it credentials. It also shows goauth's audit events as they happen.
+
+```bash
+cd examples/demo && go run .
+# open http://localhost:8090 (use "localhost": passkeys are bound to that name)
+# optional: GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... go run .
+#   with http://localhost:8090/auth/oauth/github/callback as the app's callback URL
+```
+
+The outbox and event panels are for the demo only; a real application never exposes them.
+
 ## Quickstart (in-memory stores)
 
 ```go
@@ -418,7 +431,7 @@ goauth/                 package goauth: public API, ports, net/http handlers and
   oauth/                module: GitHub and Google providers
   passkey/              module: WebAuthn ceremony (go-webauthn)
   adapters/gin/         module: gin adapter
-  examples/             modules: net/http, chi, gin and echo examples, each with a test
+  examples/             modules: net/http, chi, gin and echo examples and a browser demo, each with a test
 ```
 
 ## Roadmap

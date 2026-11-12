@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>goauth demo</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#647086; --line:#dde1e8; --ok:#1a7f4b; --bad:#b42318; --accent:#2f5bd3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); background:var(--card); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  #whoami { color:var(--muted); }
+  #whoami b { color:var(--ink); }
+  main { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); gap:16px; padding:16px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  section h2 { margin:0 0 4px; font-size:16px; }
+  section p.hint { margin:0 0 10px; color:var(--muted); font-size:13px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:6px 0 2px; }
+  input { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button, a.button { padding:7px 12px; border:1px solid var(--accent); background:var(--accent); color:#fff; border-radius:6px; font:inherit; cursor:pointer; text-decoration:none; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button.small { padding:2px 8px; font-size:13px; }
+  ul.plain { list-style:none; padding:0; margin:8px 0 0; }
+  ul.plain li { padding:6px 0; border-top:1px solid var(--line); font-size:13px; word-break:break-all; }
+  .log { font:12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; max-height:320px; overflow:auto; }
+  .log div { padding:4px 0; border-top:1px solid var(--line); white-space:pre-wrap; word-break:break-word; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  #banner { margin:16px 24px 0; padding:12px 16px; border-radius:8px; background:#fff7e6; border:1px solid #f2d39b; display:none; }
+  .wide { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>goauth demo</h1>
+  <span id="whoami">Not signed in</span>
+</header>
+<div id="banner"></div>
+<main>
+  <section>
+    <h2>1. Account</h2>
+    <p class="hint">Register, sign in and out with email and password. The session is an HttpOnly cookie the page cannot read.</p>
+    <label for="email">Email</label><input id="email" type="email" value="ada@example.com" autocomplete="username">
+    <label for="password">Password (8+ characters)</label><input id="password" type="password" value="correct horse battery" autocomplete="current-password">
+    <div class="row">
+      <button id="register">Register</button>
+      <button id="login">Sign in</button>
+      <button class="secondary" id="logout">Sign out</button>
+      <button class="secondary" id="logoutAll">Sign out everywhere</button>
+    </div>
+    <div class="row" id="githubRow" style="display:none">
+      <a class="button" href="/auth/oauth/github/login">Sign in with GitHub</a>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Roles</h2>
+    <p class="hint">/api/admin needs the "admin" role. Try it before and after taking the role: 403, then 200.</p>
+    <div class="row">
+      <button id="callAdmin">Call /api/admin</button>
+      <button class="secondary" id="makeAdmin">Give me the admin role</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. Passkeys</h2>
+    <p class="hint">Signed in, add a passkey (Touch ID, Windows Hello, your phone or a security key). Then sign out and sign in with it: no email, no password.</p>
+    <div class="row">
+      <button id="addPasskey">Add a passkey</button>
+      <button class="secondary" id="passkeyLogin">Sign in with a passkey</button>
+    </div>
+    <ul class="plain" id="passkeys"></ul>
+  </section>
+
+  <section>
+    <h2>4. Email links</h2>
+    <p class="hint">Ask for a password reset or a magic link. Nothing is sent: the email appears in the outbox below. Open its link to finish.</p>
+    <label for="linkEmail">Email</label><input id="linkEmail" type="email" value="ada@example.com">
+    <div class="row">
+      <button id="forgot">Forgot my password</button>
+      <button id="magic">Email me a sign-in link</button>
+    </div>
+    <div id="linkPanel" style="display:none">
+      <h2 id="linkTitle" style="margin-top:14px"></h2>
+      <div id="resetForm" style="display:none">
+        <label for="newPassword">New password</label><input id="newPassword" type="password" value="a brand new password">
+        <div class="row"><button id="doReset">Set the new password</button></div>
+      </div>
+      <div id="magicForm" style="display:none">
+        <div class="row"><button id="doMagic">Sign in with this link</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Outbox <span class="muted">(demo only)</span></h2>
+    <p class="hint">The emails goauth asked the Mailer to send.</p>
+    <ul class="plain" id="outbox"></ul>
+  </section>
+
+  <section>
+    <h2>Audit events <span class="muted">(demo only)</span></h2>
+    <p class="hint">What goauth records through its AuditSink, newest first. No password, token or session ID ever appears.</p>
+    <div class="log" id="events"></div>
+  </section>
+
+  <section class="wide">
+    <h2>HTTP calls</h2>
+    <p class="hint">Each request this page made and goauth's answer.</p>
+    <div class="log" id="calls"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function line(container, text, cls) {
+  const div = document.createElement("div");
+  div.textContent = text;
+  if (cls) div.className = cls;
+  container.prepend(div);
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: {}, credentials: "same-origin" };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  line($("calls"), `${method} ${path} → ${res.status}${text ? "  " + text.trim().slice(0, 300) : ""}`, res.ok ? "ok" : "bad");
+  refreshSoon();
+  return { ok: res.ok, status: res.status, data };
+}
+
+function showBanner(text) {
+  $("banner").textContent = text;
+  $("banner").style.display = text ? "block" : "none";
+}
+
+async function refreshMe() {
+  const res = await fetch("/auth/me", { credentials: "same-origin" });
+  const who = $("whoami");
+  who.textContent = "";
+  if (!res.ok) { who.textContent = "Not signed in"; $("passkeys").textContent = ""; return; }
+  const me = await res.json();
+  who.append("Signed in as ");
+  const b = document.createElement("b"); b.textContent = me.email; who.append(b);
+  who.append(` · roles: ${me.roles.length ? me.roles.join(", ") : "none"}`);
+  await refreshPasskeys();
+}
+
+async function refreshPasskeys() {
+  const res = await fetch("/auth/passkeys", { credentials: "same-origin" });
+  const list = $("passkeys");
+  list.textContent = "";
+  if (!res.ok) return;
+  const { passkeys } = await res.json();
+  if (!passkeys.length) { const li = document.createElement("li"); li.textContent = "No passkeys yet."; li.className = "muted"; list.append(li); }
+  for (const p of passkeys) {
+    const li = document.createElement("li");
+    li.textContent = `${p.id.slice(0, 16)}… · added ${new Date(p.created_at).toLocaleTimeString()} · last used ${p.last_used_at ? new Date(p.last_used_at).toLocaleTimeString() : "never"} `;
+    const del = document.createElement("button");
+    del.className = "secondary small"; del.textContent = "Delete";
+    del.onclick = async () => { await api("DELETE", `/auth/passkeys/${p.id}`); refreshPasskeys(); };
+    li.append(del);
+    list.append(li);
+  }
+}
+
+async function refreshPanels() {
+  const [outbox, events] = await Promise.all([
+    fetch("/demo/outbox").then((r) => r.json()),
+    fetch("/demo/events").then((r) => r.json()),
+  ]);
+  const ob = $("outbox");
+  ob.textContent = "";
+  if (!outbox.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Empty."; ob.append(li); }
+  for (const e of outbox) {
+    const li = document.createElement("li");
+    li.append(`${new Date(e.sent_at).toLocaleTimeString()} · ${e.kind} to ${e.to}: `);
+    const a = document.createElement("a"); a.href = e.url; a.textContent = "open the link"; li.append(a);
+    ob.append(li);
+  }
+  const ev = $("events");
+  ev.textContent = "";
+  for (const e of events.slice().reverse()) {
+    const meta = e.metadata ? " " + Object.entries(e.metadata).map(([k, v]) => `${k}=${v}`).join(" ") : "";
+    line(ev, `${e.time} ${e.type} ${e.outcome}${e.user_id ? " user=" + e.user_id.slice(0, 8) + "…" : ""}${meta}`, e.outcome === "success" ? "ok" : "bad");
+  }
+}
+
+let timer;
+function refreshSoon() {
+  clearTimeout(timer);
+  timer = setTimeout(() => { refreshPanels(); refreshMe(); }, 300);
+}
+
+const creds = () => ({ email: $("email").value, password: $("password").value });
+
+$("register").onclick = () => api("POST", "/auth/register", creds());
+$("login").onclick = () => api("POST", "/auth/login", creds());
+$("logout").onclick = () => api("POST", "/auth/logout");
+$("logoutAll").onclick = () => api("POST", "/auth/logout-all");
+$("callAdmin").onclick = () => api("GET", "/api/admin");
+$("makeAdmin").onclick = () => api("POST", "/demo/make-admin");
+$("forgot").onclick = () => api("POST", "/auth/password/forgot", { email: $("linkEmail").value });
+$("magic").onclick = () => api("POST", "/auth/magic-link", { email: $("linkEmail").value });
+
+function webauthnSupported() {
+  if (window.PublicKeyCredential && PublicKeyCredential.parseCreationOptionsFromJSON) return true;
+  showBanner("This browser cannot decode WebAuthn JSON options (needs Chrome 129+, Safari 18+ or Firefox 119+).");
+  return false;
+}
+
+$("addPasskey").onclick = async () => {
+  if (!webauthnSupported()) return;
+  const begin = await api("POST", "/auth/passkeys/register/begin");
+  if (!begin.ok) return;
+  try {
+    const credential = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(begin.data.options.publicKey),
+    });
+    await api("POST", "/auth/passkeys/register/finish", { session: begin.data.session, credential: credential.toJSON() });
+  } catch (err) {
+    line($("calls"), `browser: ${err.name}: ${err.message}`, "bad");
+  }
+};
+
+$("passkeyLogin").onclick = async () => {
+  if (!webauthnSupported()) return;
+  const begin = await api("POST", "/auth/passkeys/login/begin");
+  if (!begin.ok) return;
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(begin.data.options.publicKey),
+    });
+    await api("POST", "/auth/passkeys/login/finish", { session: begin.data.session, credential: credential.toJSON() });
+  } catch (err) {
+    line($("calls"), `browser: ${err.name}: ${err.message}`, "bad");
+  }
+};
+
+// Pages opened from an email link: /reset?token=... and /magic?token=...
+// The token is POSTed to goauth only when the user confirms, never on load.
+const token = new URLSearchParams(location.search).get("token");
+if (token && (location.pathname === "/reset" || location.pathname === "/magic")) {
+  $("linkPanel").style.display = "block";
+  const reset = location.pathname === "/reset";
+  $("linkTitle").textContent = reset ? "Choose a new password" : "Finish signing in";
+  $(reset ? "resetForm" : "magicForm").style.display = "block";
+  const done = () => { history.replaceState(null, "", "/"); $("linkPanel").style.display = "none"; };
+  $("doReset").onclick = async () => {
+    const r = await api("POST", "/auth/password/reset", { token, password: $("newPassword").value });
+    if (r.ok) { showBanner("Password changed: every session ended, and linked passkeys and GitHub accounts were removed. Sign in with the new password."); done(); }
+  };
+  $("doMagic").onclick = async () => { const r = await api("POST", "/auth/magic-link/verify", { token }); if (r.ok) done(); };
+}
+
+// OAuth lands here with ?error=<code> on failure.
+const oauthError = new URLSearchParams(location.search).get("error");
+if (oauthError) showBanner(`GitHub sign-in failed: ${oauthError}`);
+
+if (location.hostname !== "localhost") {
+  showBanner("Open this page at http://localhost:" + location.port + " — passkeys are bound to the name \"localhost\".");
+}
+
+fetch("/demo/info").then((r) => r.json()).then((info) => { if (info.github) $("githubRow").style.display = "flex"; });
+refreshMe();
+refreshPanels();
+setInterval(refreshPanels, 3000);
+</script>
+</body>
+</html>
