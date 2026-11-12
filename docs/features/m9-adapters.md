@@ -50,7 +50,7 @@ Checked against the framework sources (chi v5.5.0, gin v1.12.0, echo v4.16.4 and
 ## Tasks
 
 - [x] T1 S1 S2 S4: `adapters/gin` module, with tests.
-- [ ] T2 S3 S4: example modules for net/http, chi, gin and echo, with tests.
+- [x] T2 S3 S4: example modules for net/http, chi, gin and echo, with tests.
 - [ ] T3 S3 S5: README (real API, layout, mounting rule), CHANGELOG, godoc pass, release checklist.
 
 ## Log
@@ -59,3 +59,4 @@ Checked against the framework sources (chi v5.5.0, gin v1.12.0, echo v4.16.4 and
 - L2 (2026-11-12) Route: inline; units are small. Checked chi (native `net/http` middleware), echo `WrapMiddleware` in v4.16.4 and v5.4.5 (sets the request, stops when the middleware answers), gin v1.12.0 (only `WrapF`/`WrapH`, no middleware wrapper).
 - L3 (2026-11-12) User, approving the design: "si, me parece perfecto".
 - L4 (2026-11-12) T1: `adapters/gin`, RED (no package), GREEN. Tests per strategy: identity reaches gin handlers; 401, 403 (role and permission) and the CSRF refusal abort the chain (recorded handlers prove no later one runs). Mutations killed: no `Abort`, inverted `Abort`, no `c.Request` update, and `c.Next()` outside `next` (pinned by an ordering test, since goauth's own middleware cannot tell). govulncheck found GO-2026-5676 reachable through gin v1.12.0's `quic-go` v0.59.0; the module requires `quic-go` v0.59.1 and `golang.org/x/net` v0.62.0 (GO-2026-6866, not reachable) so users get the fixed versions.
+- L5 (2026-11-12) T2: examples for net/http (cookie and JWT, plus JWKS), chi v5.5.0, gin v1.12.0 (through `adapters/gin`) and echo v5.4.5, each a nested module with `routes(*goauth.Auth) http.Handler` and an `httptest` test: health, 401 anonymous, register and login through the mounted handler, identity at `/api/me`, 403 then 200 at `/api/admin` after `AssignRole`, and a cross-site POST to `/auth/logout` refused (CSRF). Removing the protection in each example fails its test (mutations killed). The gin example resolves `quic-go` v0.59.1 and `x/net` v0.62.0 through the adapter's requirements. gosec G101 on the test password is a fixture, marked `#nosec`.
