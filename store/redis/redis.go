@@ -45,7 +45,7 @@ func WithKeyPrefix(prefix string) Option { return func(o *options) { o.prefix = 
 // do not support.
 func mustNotBeCluster(c goredis.UniversalClient) {
 	if _, ok := c.(*goredis.ClusterClient); ok {
-		panic("goauth/store/redis: Redis Cluster is not supported by the session and refresh-token stores")
+		panic("go-auth-kit/store/redis: Redis Cluster is not supported by the session and refresh-token stores")
 	}
 }
 

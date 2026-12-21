@@ -10,9 +10,9 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/redis"
-	"github.com/davicafu/goauth/storetest"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/redis"
+	"github.com/davicafu/go-auth-kit/storetest"
 )
 
 const addrEnv = "GOAUTH_TEST_REDIS_ADDR"

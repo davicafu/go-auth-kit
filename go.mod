@@ -1,4 +1,4 @@
-module github.com/davicafu/goauth
+module github.com/davicafu/go-auth-kit
 
 go 1.26.0
 

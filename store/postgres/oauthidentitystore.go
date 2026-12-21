@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // OAuthIdentityStore is a goauth.OAuthIdentityStore on the

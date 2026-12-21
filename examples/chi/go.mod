@@ -1,8 +1,8 @@
-module github.com/davicafu/goauth/examples/chi
+module github.com/davicafu/go-auth-kit/examples/chi
 
 go 1.26.0
 
-require github.com/davicafu/goauth v0.0.0-00010101000000-000000000000
+require github.com/davicafu/go-auth-kit v0.0.0-00010101000000-000000000000
 
 require (
 	github.com/go-chi/chi/v5 v5.5.0
@@ -11,4 +11,4 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-replace github.com/davicafu/goauth => ../../
+replace github.com/davicafu/go-auth-kit => ../../

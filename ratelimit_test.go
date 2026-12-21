@@ -3,8 +3,8 @@ package goauth_test
 import (
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/storetest"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/storetest"
 )
 
 func TestMemoryRateLimiter(t *testing.T) {

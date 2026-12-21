@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestRefreshTokenStore runs the RefreshTokenStore contract. newStore must

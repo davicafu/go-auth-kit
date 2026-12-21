@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 // A password over the hasher's limit is rejected before the token is used.

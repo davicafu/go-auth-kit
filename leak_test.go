@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 // FR-37/E10: no password, session ID, refresh token or access token ever

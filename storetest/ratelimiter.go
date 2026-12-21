@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestRateLimiter runs the RateLimiter contract. newLimiter must return an

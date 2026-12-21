@@ -3,9 +3,9 @@ package memory_test
 import (
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
-	"github.com/davicafu/goauth/storetest"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
+	"github.com/davicafu/go-auth-kit/storetest"
 )
 
 func TestUserStore(t *testing.T) {

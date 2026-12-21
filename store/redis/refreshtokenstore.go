@@ -7,7 +7,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // RefreshTokenStore is a goauth.RefreshTokenStore on Redis. Revoked tokens

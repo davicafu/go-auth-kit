@@ -3,9 +3,9 @@ package postgres_test
 import (
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/postgres"
-	"github.com/davicafu/goauth/storetest"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/postgres"
+	"github.com/davicafu/go-auth-kit/storetest"
 )
 
 func TestSessionStore(t *testing.T) {

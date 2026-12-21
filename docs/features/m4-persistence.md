@@ -7,8 +7,8 @@ Branch: `feat/m4-persistence` (from `feat/m3-rbac`). Test runner: `go test -race
 
 In scope:
 
-- Module `github.com/davicafu/goauth/store/postgres`: `UserStore`, `SessionStore`, `RefreshTokenStore`, `RoleStore`, plus SQL migrations.
-- Module `github.com/davicafu/goauth/store/redis`: `SessionStore`, `RefreshTokenStore`.
+- Module `github.com/davicafu/go-auth-kit/store/postgres`: `UserStore`, `SessionStore`, `RefreshTokenStore`, `RoleStore`, plus SQL migrations.
+- Module `github.com/davicafu/go-auth-kit/store/redis`: `SessionStore`, `RefreshTokenStore`.
 - Every adapter passes the existing `storetest` suites.
 - `compose.yaml` with Postgres and Redis for local and CI tests.
 
@@ -36,7 +36,7 @@ Decisions (approved 2026-11-07: "si, todo bien"):
 - C4. Migrations in `store/postgres/migrations/0001_init.up.sql` and `.down.sql`, also exported as `postgres.Migrations` (`embed.FS`) for tools that read a filesystem.
 - C5. Redis adapter on `github.com/redis/go-redis/v9`, taking `redis.UniversalClient` (single node and Sentinel; not Cluster, see L10). Requires Redis 7 (`PEXPIRETIME`). Keys expire at `ExpiresAt`; a per-user set indexes sessions and tokens for `DeleteAllForUser` / `RevokeAllForUser`, and Lua scripts keep each write atomic. Keys are prefixed `goauth:` and the prefix is configurable with `WithKeyPrefix`.
 - C6. Integration tests read `GOAUTH_TEST_POSTGRES_DSN` and `GOAUTH_TEST_REDIS_ADDR` and are skipped when unset; `compose.yaml` starts both. This replaces testcontainers, which would add a large dependency tree to each module's `go.mod`. Each test gets an isolated schema (Postgres) or key prefix (Redis).
-- C7. The nested modules require the core through `replace github.com/davicafu/goauth => ../..` until the first tagged release; the release removes it.
+- C7. The nested modules require the core through `replace github.com/davicafu/go-auth-kit => ../..` until the first tagged release; the release removes it.
 
 ## Seams under test (confirmed 2026-11-07)
 

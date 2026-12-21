@@ -29,7 +29,7 @@ type PasskeyLookup func(ctx context.Context, userHandle []byte) (PasskeyUser, []
 // PasskeyCeremony verifies WebAuthn registrations and sign-ins (FR-40).
 // goauth keeps the ceremony state, the passkeys, the limits and the
 // sign-in; a ceremony only builds options and checks responses. The
-// goauth/passkey module implements it.
+// go-auth-kit/passkey module implements it.
 //
 // Verification failures wrap ErrInvalidPasskey, or ErrPasskeyCloned for a
 // signature counter that did not increase. Other errors are server

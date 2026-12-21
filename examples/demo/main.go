@@ -25,10 +25,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/oauth"
-	"github.com/davicafu/goauth/passkey"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/oauth"
+	"github.com/davicafu/go-auth-kit/passkey"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 //go:embed index.html
@@ -63,7 +63,7 @@ func main() {
 		}
 		go func() { errs <- srv.Serve(ln) }()
 	}
-	log.Printf("goauth demo on http://localhost:%d (GitHub sign-in %s)", port, map[bool]string{true: "on", false: "off"}[d.github])
+	log.Printf("go-auth-kit demo on http://localhost:%d (GitHub sign-in %s)", port, map[bool]string{true: "on", false: "off"}[d.github])
 	log.Fatal(<-errs)
 }
 
@@ -77,7 +77,7 @@ type demo struct {
 
 func newDemo(origin, githubID, githubSecret string) (*demo, error) {
 	d := &demo{outbox: &outbox{}, events: &eventLog{}}
-	ceremony, err := passkey.New(passkey.Config{RPID: "localhost", RPDisplayName: "goauth demo", RPOrigins: []string{origin}})
+	ceremony, err := passkey.New(passkey.Config{RPID: "localhost", RPDisplayName: "go-auth-kit demo", RPOrigins: []string{origin}})
 	if err != nil {
 		return nil, err
 	}

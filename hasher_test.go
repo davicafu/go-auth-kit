@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 const testCost = 4 // bcrypt minimum; keeps tests fast

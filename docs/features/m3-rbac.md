@@ -82,5 +82,5 @@ Decisions (approved 2026-11-07: "si por ahora me vale"):
   - Not changed:
     - #2: `Identity` stops being comparable; accepted pre-v1 (L7).
     - #5: one role-store read per cookie request; deliberate (B4).
-    - #7: race between `AssignRole` and deleting a user; goauth has no user deletion, and referential integrity belongs to the store adapter (M4).
+    - #7: race between `AssignRole` and deleting a user; go-auth-kit has no user deletion, and referential integrity belongs to the store adapter (M4).
   - Mutations after the fixes, each failing its test: all-of ignored, each all-of constructor as any-of, no argument copy (roles and permissions), no copy in `FromContext`, missing identity fails open, JWT login drops roles. Checks: `go test -race ./...` green, golangci-lint 0, gosec 0, govulncheck 0.

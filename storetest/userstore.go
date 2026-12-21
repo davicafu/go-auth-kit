@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestUserStore runs the UserStore contract. newStore must return an

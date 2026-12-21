@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 const newPassword = "brand new secret"

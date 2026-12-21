@@ -1,9 +1,9 @@
-module github.com/davicafu/goauth/passkey
+module github.com/davicafu/go-auth-kit/passkey
 
 go 1.26.0
 
 require (
-	github.com/davicafu/goauth v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit v0.0.0-00010101000000-000000000000
 	github.com/go-webauthn/webauthn v0.18.2
 )
 
@@ -22,4 +22,4 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-replace github.com/davicafu/goauth => ../
+replace github.com/davicafu/go-auth-kit => ../

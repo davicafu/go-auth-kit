@@ -1,13 +1,13 @@
-module github.com/davicafu/goauth/examples/gin
+module github.com/davicafu/go-auth-kit/examples/gin
 
 go 1.26.0
 
-require github.com/davicafu/goauth v0.0.0-00010101000000-000000000000
+require github.com/davicafu/go-auth-kit v0.0.0-00010101000000-000000000000
 
-replace github.com/davicafu/goauth => ../../
+replace github.com/davicafu/go-auth-kit => ../../
 
 require (
-	github.com/davicafu/goauth/adapters/gin v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit/adapters/gin v0.0.0-00010101000000-000000000000
 	github.com/gin-gonic/gin v1.12.0
 )
 
@@ -44,4 +44,4 @@ require (
 	google.golang.org/protobuf v1.36.10 // indirect
 )
 
-replace github.com/davicafu/goauth/adapters/gin => ../../adapters/gin
+replace github.com/davicafu/go-auth-kit/adapters/gin => ../../adapters/gin

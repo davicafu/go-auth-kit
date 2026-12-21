@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // PasskeyStore is an in-memory goauth.PasskeyStore. Create it with

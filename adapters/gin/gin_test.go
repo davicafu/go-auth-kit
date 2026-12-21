@@ -12,9 +12,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/davicafu/goauth"
-	goauthgin "github.com/davicafu/goauth/adapters/gin"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	goauthgin "github.com/davicafu/go-auth-kit/adapters/gin"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 const password = "correct horse battery"

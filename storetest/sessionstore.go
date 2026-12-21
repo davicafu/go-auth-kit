@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestSessionStore runs the SessionStore contract. newStore must return an

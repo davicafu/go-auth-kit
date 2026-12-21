@@ -7,7 +7,7 @@ Branch: `feat/m8-passkeys` (from `feat/m7-oauth`). Test runner: `go test -race .
 
 In scope:
 
-- **The core port.** `PasskeyCeremony` is the WebAuthn verification step, implemented by a nested module `goauth/passkey` with `github.com/go-webauthn/webauthn` v0.18.2 (2026-09-19, go 1.26.0).
+- **The core port.** `PasskeyCeremony` is the WebAuthn verification step, implemented by a nested module `go-auth-kit/passkey` with `github.com/go-webauthn/webauthn` v0.18.2 (2026-09-19, go 1.26.0).
 - **The store port.** `PasskeyStore`, with memory and Postgres adapters and a `storetest` contract suite.
 - **Endpoints.** Registration and login, plus listing and deleting one's own passkeys.
 - **Policy.** Rate limit, audit events, and removal of all passkeys on password reset.
@@ -90,7 +90,7 @@ Non-goals:
 
 - [x] T1 S1: `OneTimeToken.Data` (memory, Redis, Postgres `0004`), plus the `PasskeyStore` port, contract suite and memory store.
 - [x] T2 S1 S3 S4: core flow with a fake ceremony: config, endpoints, P4 policy, reset, limit, events.
-- [x] T3 S2: `goauth/passkey` nested module over `go-webauthn`, tested with a software authenticator.
+- [x] T3 S2: `go-auth-kit/passkey` nested module over `go-webauthn`, tested with a software authenticator.
 - [x] T4 S1: Postgres `PasskeyStore` (migration `0004`).
 - [x] T5: README, example, leak guard extension, PRODUCT_SPEC.
 

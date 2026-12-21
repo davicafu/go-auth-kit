@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/postgres"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/postgres"
 )
 
 // TestAuthOnPostgres runs the core flows over HTTP with every store on

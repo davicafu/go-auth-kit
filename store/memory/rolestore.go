@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // RoleStore is an in-memory goauth.RoleStore. Create it with NewRoleStore.

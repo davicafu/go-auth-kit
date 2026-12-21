@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestRoleStore runs the RoleStore contract. newStore must return an empty,

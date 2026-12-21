@@ -1,8 +1,8 @@
-# goauth
+# go-auth-kit
 
 > Reusable, production-ready authentication module for Go backends.
 
-`goauth` is a drop-in foundation for secure authentication, so you stop reimplementing the same patterns in every service. Pick a strategy (cookie sessions or JWT access + refresh tokens), plug in your storage, mount the handlers, and get RBAC, OAuth login, password reset, rate limiting and audit logs out of the box.
+`go-auth-kit` is a drop-in foundation for secure authentication, so you stop reimplementing the same patterns in every service. Pick a strategy (cookie sessions or JWT access + refresh tokens), plug in your storage, mount the handlers, and get RBAC, OAuth login, password reset, rate limiting and audit logs out of the box.
 
 > **Status:** release candidate for v1.0.0 (not tagged yet). From v1.0 the public API follows semantic versioning. See [PRODUCT_SPEC.md](./PRODUCT_SPEC.md) for the full scope and design decisions, and [CHANGELOG.md](./CHANGELOG.md).
 >
@@ -28,14 +28,16 @@
 ## Installation
 
 ```bash
-go get github.com/davicafu/goauth
+go get github.com/davicafu/go-auth-kit
 ```
+
+The package is named `goauth` (Go package names cannot contain hyphens): `import goauth "github.com/davicafu/go-auth-kit"`.
 
 Requires Go 1.26+.
 
 ## Try it in the browser
 
-[`examples/demo`](./examples/demo) is a page that drives every flow: register and sign in, roles, passkeys, password reset and magic links (the emails appear in an on-page outbox), and GitHub sign-in when you give it credentials. It also shows goauth's audit events as they happen.
+[`examples/demo`](./examples/demo) is a page that drives every flow: register and sign in, roles, passkeys, password reset and magic links (the emails appear in an on-page outbox), and GitHub sign-in when you give it credentials. It also shows go-auth-kit's audit events as they happen.
 
 ```bash
 cd examples/demo && go run .
@@ -98,8 +100,8 @@ curl localhost:8080/hello -H "Authorization: Bearer <access_token>"
 Postgres and Redis adapters live in their own modules, so the core never pulls in a database driver:
 
 ```bash
-go get github.com/davicafu/goauth/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens, OAuth identities, passkeys
-go get github.com/davicafu/goauth/store/redis     # sessions, refresh tokens, one-time tokens, rate limiter
+go get github.com/davicafu/go-auth-kit/store/postgres  # users, sessions, refresh tokens, roles, one-time tokens, OAuth identities, passkeys
+go get github.com/davicafu/go-auth-kit/store/redis     # sessions, refresh tokens, one-time tokens, rate limiter
 ```
 
 ```go
@@ -109,8 +111,8 @@ import (
 
     _ "github.com/jackc/pgx/v5/stdlib" // any database/sql Postgres driver works
 
-    "github.com/davicafu/goauth/store/postgres"
-    "github.com/davicafu/goauth/store/redis" // only for redis.NewSessionStore
+    "github.com/davicafu/go-auth-kit/store/postgres"
+    "github.com/davicafu/go-auth-kit/store/redis" // only for redis.NewSessionStore
 )
 
 db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
@@ -170,7 +172,7 @@ goauth.Config{
 | `POST /magic-link` | `{"email"}` | always `202`, empty |
 | `POST /magic-link/verify` | `{"token"}` | signs in like `/login`; `400 invalid_token` |
 
-- **The link opens your page, not goauth.** goauth adds `?token=...` to the configured `URL`; your page reads it and POSTs it to goauth. A token is never used up by a `GET`, because mail scanners and link previews open links on their own.
+- **The link opens your page, not go-auth-kit.** go-auth-kit adds `?token=...` to the configured `URL`; your page reads it and POSTs it to go-auth-kit. A token is never used up by a `GET`, because mail scanners and link previews open links on their own.
 - **Same answer for every email.** The lookup and the email happen in the background after the `202`, so neither the answer nor its timing shows whether an account exists. Only existing, enabled accounts get an email; magic links do not create accounts. Up to 16 emails are sent at once; beyond that a request is dropped and logged. Each send has 30 seconds (the `Mailer` gets a context with that deadline), and a panic in the `Mailer` is logged instead of crashing the process. Call `a.Flush(ctx)` on shutdown, after stopping the HTTP server, so pending emails finish.
 - **A reset** checks the new password first (a weak one does not use up the link), then ends every session or refresh token, stores the new password and invalidates the user's other reset links and pending magic links. Sessions end before the password changes, so a failure never leaves the new password with the old sessions alive. It does not sign the user in.
 - `e.URL` contains the token: do not log it.
@@ -181,11 +183,11 @@ goauth.Config{
 Off until providers are configured, with no endpoints while off. GitHub and Google come in their own module, so the core does not depend on `golang.org/x/oauth2`; any other provider implements `goauth.OAuthProvider`:
 
 ```bash
-go get github.com/davicafu/goauth/oauth
+go get github.com/davicafu/go-auth-kit/oauth
 ```
 
 ```go
-import "github.com/davicafu/goauth/oauth"
+import "github.com/davicafu/go-auth-kit/oauth"
 
 goauth.Config{
     // ...
@@ -204,7 +206,7 @@ Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example
 | Endpoint | Use |
 |---|---|
 | `GET /oauth/{provider}/login` | Link or redirect here to sign in; goes to the provider |
-| `GET /oauth/{provider}/callback` | The provider returns here; goauth then redirects to `RedirectURL` |
+| `GET /oauth/{provider}/callback` | The provider returns here; go-auth-kit then redirects to `RedirectURL` |
 | `POST /oauth/{provider}/link` | Signed in: returns `{"url"}`; send the browser there to link the provider |
 | `POST /oauth/{provider}/link/complete` | Signed in as the same user: `{"code"}` from the landing fragment; `204` |
 | `POST /oauth/{provider}/exchange` | JWT only: `{"code"}` from the landing fragment, answers like `/login` |
@@ -215,9 +217,9 @@ Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example
   - After linking at the provider: `#link_code=...&provider=...`. Your page POSTs the code to `/oauth/{provider}/link/complete` within 60 seconds, signed in as the user who started the link.
   - On failure: `?error=<code>`, one of `access_denied`, `invalid_state`, `account_exists`, `email_unverified`, `account_disabled`, `provider_error`, `server_error` or `rate_limited`.
 - **Accounts.** A provider account signs in to the user it is linked to. A new provider account with a **verified** email that no account uses creates an account without a password. The user can set one through password reset, if enabled.
-- **No linking by email.** If the email already has an account, the sign-in is refused with `account_exists`. The user signs in another way and links the provider from inside the app. goauth does not verify emails when someone registers with a password, so linking by email would let anyone who registers someone else's email first share that person's account later.
+- **No linking by email.** If the email already has an account, the sign-in is refused with `account_exists`. The user signs in another way and links the provider from inside the app. go-auth-kit does not verify emails when someone registers with a password, so linking by email would let anyone who registers someone else's email first share that person's account later.
 - **State and PKCE.** Each flow has a single-use `state`, valid for 10 minutes, and a PKCE (S256) verifier kept in an HttpOnly cookie. A callback opened in another browser fails.
-- **Linking.** Linking starts with a navigation to goauth, so the cookie is first-party even when your app is on another domain.
+- **Linking.** Linking starts with a navigation to go-auth-kit, so the cookie is first-party even when your app is on another domain.
   - The link is stored only when the user who started it completes it. A link URL that ends up in someone else's browser cannot attach their provider account to the sender's account: completing it as anyone else answers `403 link_mismatch`.
   - A provider account already linked to another user answers `409 identity_taken`.
 - **A password reset removes every linked provider account.** Whoever controlled the account before the reset, for example someone who registered the email first and linked their own GitHub, loses that way in. The owner can link their own again.
@@ -228,11 +230,11 @@ Register `<CallbackURL>/oauth/<name>/callback` (for example `https://api.example
 Off until a ceremony is configured, with no endpoints while off. The WebAuthn verification comes in its own module, so the core does not depend on a WebAuthn library; it wraps [`go-webauthn`](https://github.com/go-webauthn/webauthn):
 
 ```bash
-go get github.com/davicafu/goauth/passkey
+go get github.com/davicafu/go-auth-kit/passkey
 ```
 
 ```go
-import "github.com/davicafu/goauth/passkey"
+import "github.com/davicafu/go-auth-kit/passkey"
 
 ceremony, err := passkey.New(passkey.Config{
     RPID:          "example.com",                       // passkeys work on this domain and its subdomains
@@ -280,7 +282,7 @@ await post("/auth/passkeys/register/finish", { session: begin.session, credentia
 
 ## Frameworks
 
-goauth is `net/http`: `a.Handler()` is an `http.Handler`, and `Authenticate`, `RequireRole`, `RequirePermission` and their `All` variants are `func(http.Handler) http.Handler` middleware. Handlers read the user with `goauth.FromContext(r.Context())`. Each framework below has a runnable, tested example in [`examples/`](./examples).
+go-auth-kit is `net/http`: `a.Handler()` is an `http.Handler`, and `Authenticate`, `RequireRole`, `RequirePermission` and their `All` variants are `func(http.Handler) http.Handler` middleware. Handlers read the user with `goauth.FromContext(r.Context())`. Each framework below has a runnable, tested example in [`examples/`](./examples).
 
 | Framework | Mount the endpoints | Protect routes | Example |
 |---|---|---|---|
@@ -289,21 +291,21 @@ goauth is `net/http`: `a.Handler()` is an `http.Handler`, and `Authenticate`, `R
 | echo (v4, v5) | `e.Any("/auth/*", echo.WrapHandler(http.StripPrefix("/auth", a.Handler())))` | `echo.WrapMiddleware(a.Authenticate)` | [`examples/echo`](./examples/echo) |
 | gin | `r.Any("/auth/*path", gin.WrapH(http.StripPrefix("/auth", a.Handler())))` | `goauthgin.Middleware(a.Authenticate)` | [`examples/gin`](./examples/gin) |
 
-chi and echo need no adapter: they run `net/http` middleware natively (echo through `WrapMiddleware`, which stops the chain when goauth answers 401 or 403). gin only wraps handlers, so it has a small adapter module:
+chi and echo need no adapter: they run `net/http` middleware natively (echo through `WrapMiddleware`, which stops the chain when go-auth-kit answers 401 or 403). gin only wraps handlers, so it has a small adapter module:
 
 ```bash
-go get github.com/davicafu/goauth/adapters/gin
+go get github.com/davicafu/go-auth-kit/adapters/gin
 ```
 
 ```go
-import goauthgin "github.com/davicafu/goauth/adapters/gin"
+import goauthgin "github.com/davicafu/go-auth-kit/adapters/gin"
 
 api := r.Group("/api", goauthgin.Middleware(a.Authenticate))
 api.GET("/admin", goauthgin.Middleware(a.RequireRole("admin")), adminHandler)
 // in a handler: id, _ := goauth.FromContext(c.Request.Context())
 ```
 
-`goauthgin.Middleware` aborts the gin chain when goauth refuses a request, so no later handler runs.
+`goauthgin.Middleware` aborts the gin chain when go-auth-kit refuses a request, so no later handler runs.
 
 **Where you mount it matters.** Mount the handler under one prefix and strip it, as above. Set `Cookie.Path` (cookie strategy), `OAuth.CallbackURL` and the email link URLs to match that public prefix.
 
@@ -326,7 +328,7 @@ api.GET("/admin", goauthgin.Middleware(a.RequireRole("admin")), adminHandler)
 
 | Mode | Who owns users | Typical use |
 |------|----------------|-------------|
-| Managed | `goauth` (users table, bcrypt hashes) | New services that want auth out of the box |
+| Managed | `go-auth-kit` (users table, bcrypt hashes) | New services that want auth out of the box |
 | External identity | Your service, via a `UserProvider` interface | Services with an existing user model |
 
 Both modes are selected through configuration.
@@ -376,9 +378,9 @@ goauth.Config{
 ```
 
 - **Several instances:** the default in-memory limiter counts per process, so use `redis.NewRateLimiter`, which also works on Redis Cluster.
-- **Memory limiter size:** it holds at most 100,000 keys, since clients choose them (each email and IPv6 /64 is one). While full, new keys pass uncounted and goauth logs a warning once; keys it already holds are still limited. Under that load, use Redis.
+- **Memory limiter size:** it holds at most 100,000 keys, since clients choose them (each email and IPv6 /64 is one). While full, new keys pass uncounted and go-auth-kit logs a warning once; keys it already holds are still limited. Under that load, use Redis.
 - **Email keys:** per-email limits key on the email's SHA-256, so a shared limiter does not store addresses in clear. The hash is not secret: anyone who can list the Redis keys can check whether a known email is among them. Restrict access to Redis accordingly.
-- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; goauth logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted. **List only the proxies:** every address in a listed range is trusted to write `X-Forwarded-For`, so a client inside it (for example a broad `10.0.0.0/8` that also covers internal clients) can choose the IP goauth sees, and with it a fresh rate limit per request.
+- **Client IP:** without `TrustedProxies` it is the TCP peer and `X-Forwarded-For` is ignored. **Behind a proxy or load balancer, list it in `TrustedProxies`**, or every client shares the proxy's IP and its limits; go-auth-kit logs a warning the first time it ignores an `X-Forwarded-For` header. The header is read right to left and the first address that is not a trusted proxy is the client, so a client cannot choose its own IP. Entries with a port (`203.0.113.5:51234`) are accepted. **List only the proxies:** every address in a listed range is trusted to write `X-Forwarded-For`, so a client inside it (for example a broad `10.0.0.0/8` that also covers internal clients) can choose the IP go-auth-kit sees, and with it a fresh rate limit per request.
 - **Per-email limit:** anyone who knows an email can use up its 7 attempts and block that account's logins for 15 minutes, and repeat it every 15 minutes for as long as they keep sending requests. Successful logins count too, so 8 logins of one account within 15 minutes are blocked. Without this limit, an attack spread over many IPs would have no limit per account. Raise it, or turn it off with `Requests: -1`, if that trade-off does not suit you.
 - **Limiter errors** (Redis down) let requests through and are logged at Error: a cache outage does not become a login outage, and bcrypt still slows guessing.
 
@@ -423,7 +425,7 @@ Every event also carries its time, user ID (when known), client IP, user agent a
 Each directory with its own `go.mod` is a separate module, so importing the core pulls in no framework, database driver, OAuth or WebAuthn library.
 
 ```
-goauth/                 package goauth: public API, ports, net/http handlers and middleware
+go-auth-kit/            package goauth: public API, ports, net/http handlers and middleware
   storetest/            contract test suites shared by all store implementations
   store/memory/         in-memory stores (tests, development)
   store/postgres/       module: Postgres stores and SQL migrations
@@ -436,7 +438,7 @@ goauth/                 package goauth: public API, ports, net/http handlers and
 
 ## Roadmap
 
-See the milestones in [PRODUCT_SPEC.md](./PRODUCT_SPEC.md#13-milestones). After v1, a standalone server (`cmd/goauth-server`) will expose the same features over HTTP for apps written in other languages. Out of scope for v1: MFA/TOTP, email verification and multi-tenancy.
+See the milestones in [PRODUCT_SPEC.md](./PRODUCT_SPEC.md#13-milestones). After v1, a standalone server (`cmd/go-auth-kit-server`) will expose the same features over HTTP for apps written in other languages. Out of scope for v1: MFA/TOTP, email verification and multi-tenancy.
 
 ## Contributing
 

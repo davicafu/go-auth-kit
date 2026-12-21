@@ -1,4 +1,4 @@
-# Verifying goauth
+# Verifying go-auth-kit
 
 A checklist to start the project and check everything: first the automated checks, then what only a person can see in a browser. Tick the boxes as you go (`- [x]`).
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 type identityKey struct{ provider, subject string }

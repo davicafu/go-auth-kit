@@ -110,7 +110,7 @@ Decisions (approved 2026-11-08, with E3 lowered 30%):
   - Fixed, each with a RED test observed first unless noted:
     - #1: IPv6 clients got one limit per address, so rotating inside a /64 bypassed every per-IP limit. Rate-limit keys now group IPv6 by /64; audit events and metadata keep the full address.
     - #2: `X-Forwarded-For` entries with a port (`203.0.113.5:51234`, `[2001:db8::1]:443`) stopped the walk at the proxy, so every client shared its IP. They are now parsed.
-    - #3: with limits on by default and `TrustedProxies` empty, a service behind a load balancer shares one limit for all users. goauth now logs a Warn the first time it ignores an `X-Forwarded-For` header, and the README says to set `TrustedProxies` behind a proxy.
+    - #3: with limits on by default and `TrustedProxies` empty, a service behind a load balancer shares one limit for all users. go-auth-kit now logs a Warn the first time it ignores an `X-Forwarded-For` header, and the README says to set `TrustedProxies` behind a proxy.
     - #5: JWT `login.success` and `token.refresh` success were recorded before the token was signed, so a signing failure (500) was audited as a success. They are now recorded after the response is written. No RED: signing with a valid RSA key cannot be made to fail through the public API; covered by the existing event tests.
     - #6: a logout with an unknown cookie or refresh token was recorded as `logout` success. It is now recorded only when a session or token was found.
     - #7: `NewSlogAuditSink(nil)` panicked on the first event; nil now means `slog.Default()`.

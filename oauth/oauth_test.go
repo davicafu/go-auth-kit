@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 const redirectURI = "https://api.example.com/auth/oauth/x/callback"

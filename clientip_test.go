@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 func withRemoteAddr(addr string) reqOpt { return func(r *http.Request) { r.RemoteAddr = addr } }

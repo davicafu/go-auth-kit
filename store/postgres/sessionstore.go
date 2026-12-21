@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // SessionStore is a goauth.SessionStore on the goauth_sessions table.

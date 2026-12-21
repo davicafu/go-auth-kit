@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestOneTimeTokenStore runs the OneTimeTokenStore contract. newStore must

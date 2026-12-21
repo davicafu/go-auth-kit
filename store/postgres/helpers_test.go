@@ -14,7 +14,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/davicafu/goauth/store/postgres"
+	"github.com/davicafu/go-auth-kit/store/postgres"
 )
 
 const dsnEnv = "GOAUTH_TEST_POSTGRES_DSN"

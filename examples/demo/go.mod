@@ -1,11 +1,11 @@
-module github.com/davicafu/goauth/examples/demo
+module github.com/davicafu/go-auth-kit/examples/demo
 
 go 1.26.0
 
 require (
-	github.com/davicafu/goauth v0.0.0-00010101000000-000000000000
-	github.com/davicafu/goauth/oauth v0.0.0-00010101000000-000000000000
-	github.com/davicafu/goauth/passkey v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit/oauth v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit/passkey v0.0.0-00010101000000-000000000000
 )
 
 require (
@@ -26,7 +26,7 @@ require (
 )
 
 replace (
-	github.com/davicafu/goauth => ../../
-	github.com/davicafu/goauth/oauth => ../../oauth
-	github.com/davicafu/goauth/passkey => ../../passkey
+	github.com/davicafu/go-auth-kit => ../../
+	github.com/davicafu/go-auth-kit/oauth => ../../oauth
+	github.com/davicafu/go-auth-kit/passkey => ../../passkey
 )

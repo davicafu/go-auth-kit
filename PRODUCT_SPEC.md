@@ -1,11 +1,11 @@
-# Product Spec: goauth
+# Product Spec: go-auth-kit
 
 **Status:** Draft v0.1
-**Module path:** `github.com/davicafu/goauth`
+**Module path:** `github.com/davicafu/go-auth-kit`
 
 ## 1. Summary
 
-`goauth` is a reusable Go authentication module for production-ready backends. It provides configurable authentication strategies (cookie sessions or JWT access + refresh tokens), RBAC, OAuth login (GitHub, Google), password reset, rate limiting on auth endpoints and security-oriented audit logs.
+`go-auth-kit` is a reusable Go authentication module for production-ready backends. It provides configurable authentication strategies (cookie sessions or JWT access + refresh tokens), RBAC, OAuth login (GitHub, Google), password reset, rate limiting on auth endpoints and security-oriented audit logs.
 
 **Objective:** a drop-in foundation for secure auth, so the same patterns are not reimplemented in every service.
 
@@ -44,15 +44,15 @@ Go backend developers building services (monoliths or microservices) who need au
 | D7 | JWT refresh tokens: fixed expiry, revocable, no rotation | See 7.2 for trade-offs |
 | D8 | Password hashing: bcrypt by default | See 7.3 |
 | D9 | Rate limiting: interface with in-memory and Redis implementations | |
-| D10 | Module path `github.com/davicafu/goauth`, minimum Go 1.26 | Matches the Go release policy (two supported releases: 1.26 and 1.27) and the `go 1.26.0` directive of the current `golang.org/x/crypto`; staying on 1.22 would pin an outdated crypto library |
+| D10 | Module path `github.com/davicafu/go-auth-kit`, minimum Go 1.26 | Matches the Go release policy (two supported releases: 1.26 and 1.27) and the `go 1.26.0` directive of the current `golang.org/x/crypto`; staying on 1.22 would pin an outdated crypto library |
 | D11 | Framework adapters and store drivers live in their own nested modules | Importing the core must not pull in chi, gin, echo, Postgres or Redis dependencies |
 | D12 | Passwords are normalized with Unicode NFKC before validation and hashing | Same visible password gives the same bytes across systems; must be decided before any hash is stored, since changing it later invalidates them. Adds `golang.org/x/text` |
 | D13 | JWT access tokens are signed with RS256; every key has a `kid` and the public keys are published as a JWKS | Any app, in any language, can verify tokens with a standard JWT library and the public key, without holding a secret that could also mint tokens. RS256 over EdDSA for the widest library and gateway support; EdDSA can be added later without breaking changes. No HS256 |
-| D14 | Post-v1: a standalone HTTP server (`cmd/goauth-server`, own module) built on the library | Lets non-Go apps use goauth over HTTP. The library stays the product for Go apps; the server only adds configuration, wiring and packaging |
+| D14 | Post-v1: a standalone HTTP server (`cmd/go-auth-kit-server`, own module) built on the library | Lets non-Go apps use go-auth-kit over HTTP. The library stays the product for Go apps; the server only adds configuration, wiring and packaging |
 | D15 | RBAC is hybrid: the role → permissions map is defined in code (`Config.RolePermissions`); user → role assignments live in a `RoleStore` | Changing what a role may do goes through a reviewed PR; assigning a role to a user is a runtime operation. Permission checks need no store read. With JWT, roles are signed into the access token, so a change applies at the next login or refresh |
 | D16 | Rate limits are on by default (in-memory limiter unless one is configured), in fixed windows: login 14/min per IP and 7/15 min per email, register 3/hour per IP, refresh 42/min per IP. A limiter error lets requests through | Brute-force protection without configuration; the per-email limit caps attacks spread over many IPs, at the cost of a 15-minute login block an attacker can trigger for a known email. Failing open keeps a Redis outage from becoming a login outage |
 | D17 | Every sign-in method beyond email + password (password reset, magic link, OAuth, passkeys) is opt-in: a method that is not configured has no endpoints. Delivered as M6 (reset + magic link), M7 (OAuth), M8 (passkeys) | Requested 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). Reset and magic link share one mechanism (a single-use token sent by email); passkeys depend on `go-webauthn/webauthn`, whose dependency tree belongs in its own nested module (D11) |
-| D18 | OAuth never links an existing account by email: a provider account whose email already has an account is refused (`account_exists`), and linking is explicit, from a signed-in session, and completes only for the user who started it. A password reset removes every linked identity. Under JWT, the callback hands the app a 60-second single-use exchange code in the URL fragment | Approved 2026-11-08 ("si, se garantiza la seguridad siempre en un modulo como este"). goauth does not verify emails at password registration, so linking by email would allow account pre-hijacking. Resolves the open question on account linking |
+| D18 | OAuth never links an existing account by email: a provider account whose email already has an account is refused (`account_exists`), and linking is explicit, from a signed-in session, and completes only for the user who started it. A password reset removes every linked identity. Under JWT, the callback hands the app a 60-second single-use exchange code in the URL fragment | Approved 2026-11-08 ("si, se garantiza la seguridad siempre en un modulo como este"). go-auth-kit does not verify emails at password registration, so linking by email would allow account pre-hijacking. Resolves the open question on account linking |
 | D19 | Passkeys are added only by a signed-in user (no sign-up with a passkey), at most 5 per user, with user verification and discoverable credentials required and no attestation. Ceremony state is a 5-minute single-use one-time token. A sign-in whose signature counter did not increase is refused. A password reset removes every passkey | Approved 2026-11-11 ("limita a máximo 5 passkeys por usuario; lod emas si lo apruebo", sic). The reset rule follows D18: whoever controlled the account before the reset loses a passkey they registered |
 
 ## 6. Functional requirements
@@ -267,7 +267,7 @@ Migrations are shipped as plain SQL files, usable with any migration tool.
 7. **M7 OAuth:** GitHub, Google, provider interface.
 8. **M8 Passkeys:** WebAuthn registration and login, nested module.
 9. **M9 Adapters and docs:** gin adapter, tested examples for net/http, chi, gin and echo, documentation, v1.0 release preparation (tagging is the maintainer's step, see docs/RELEASING.md).
-10. **M10 Standalone server (post-v1, D14):** `cmd/goauth-server` in its own module: environment configuration, Postgres/Redis wiring, CORS, Dockerfile, OpenAPI description of the HTTP API.
+10. **M10 Standalone server (post-v1, D14):** `cmd/go-auth-kit-server` in its own module: environment configuration, Postgres/Redis wiring, CORS, Dockerfile, OpenAPI description of the HTTP API.
 
 ## 14. Open questions
 

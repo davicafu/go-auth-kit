@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 var limitsOff = goauth.Limit{Requests: -1}

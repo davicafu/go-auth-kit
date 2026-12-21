@@ -7,7 +7,7 @@ Branch: `feat/m7-oauth` (from `feat/m6-email-tokens`). Test runner: `go test -ra
 
 In scope:
 
-- The `OAuthProvider` port, plus GitHub and Google adapters in a new nested module `goauth/oauth` (D11), built on `golang.org/x/oauth2` v0.37.0.
+- The `OAuthProvider` port, plus GitHub and Google adapters in a new nested module `go-auth-kit/oauth` (D11), built on `golang.org/x/oauth2` v0.37.0.
 - The `OAuthIdentityStore` port, with memory and Postgres adapters (migration `0003`) and a `storetest` contract suite.
 - Sign-in, sign-up and explicit linking through OAuth, for both strategies.
 - A rate limit and audit events for OAuth.
@@ -48,7 +48,7 @@ Non-goals:
 ### Configuration
 
 - G2. `Config.OAuth`:
-  - `CallbackURL`: the public base of goauth's routes, for example `https://api.example.com/auth`. Each provider's callback is `<CallbackURL>/oauth/<name>/callback`, which must be registered with the provider.
+  - `CallbackURL`: the public base of go-auth-kit's routes, for example `https://api.example.com/auth`. Each provider's callback is `<CallbackURL>/oauth/<name>/callback`, which must be registered with the provider.
   - `RedirectURL`: the app page the browser lands on afterwards.
   - `Providers []OAuthProvider`.
   - Both URLs must be https, with http allowed only for localhost (same rule as M6). OAuth requires `Config.OneTimeTokens` and `Config.OAuthIdentities`.
@@ -67,7 +67,7 @@ Non-goals:
   - A known `(provider, subject)` signs in its user. A disabled account fails with `account_disabled`.
   - An unknown identity whose verified email belongs to no account creates the account with no password, plus the identity: this is sign-up (S4).
   - An unknown identity whose email already has an account fails with `account_exists`. The user signs in some other way and links the provider explicitly (G3).
-  - Reason: goauth does not verify emails at password registration. If goauth linked automatically by verified email, an attacker could register the victim's email with a password first, then still log in with that password after the victim's first Google login: account pre-hijacking.
+  - Reason: go-auth-kit does not verify emails at password registration. If go-auth-kit linked automatically by verified email, an attacker could register the victim's email with a password first, then still log in with that password after the victim's first Google login: account pre-hijacking.
   - An unverified or missing email fails with `email_unverified`.
   - Linking an identity that already belongs to another user fails with `identity_taken`.
 - G5. Delivering the result. The callback is a browser navigation, so it always ends with a 302 to `RedirectURL`:
@@ -119,7 +119,7 @@ Non-goals:
 - L3 (2026-11-08) User approved G1–G9 and the seams, including no automatic linking by email: "si, se garantiza la seguridad siempre en un modulo como este".
 - L4 (2026-11-08) T1: RED (`undefined: goauth.OAuthIdentityStore`) → GREEN. New errors `ErrIdentityNotFound` and `ErrIdentityTaken`. Mutations killed (memory): a duplicate overwrites, provider ignored on create, provider ignored on get.
 - L5 (2026-11-08) Refined during T2, within the approved design:
-  - Linking starts with a navigation to goauth (a link ticket), so the PKCE cookie is always first-party.
+  - Linking starts with a navigation to go-auth-kit (a link ticket), so the PKCE cookie is always first-party.
   - The exchange route carries the provider.
   - Error code `server_error` added for store failures during the callback.
 - L6 (2026-11-08) T2: RED (`undefined: goauth.OAuthProfile`) → GREEN, 42 OAuth tests run against a fake provider that checks PKCE.
@@ -127,7 +127,7 @@ Non-goals:
   - G6: an empty password hash fails login without the "unusable hash" warning.
   - Sign-up relies on `UserStore.Create` returning `ErrEmailTaken` instead of looking the email up first. This is simpler and safe under concurrency (an equivalent mutation showed the lookup was redundant).
   - Mutations killed: the challenge encoding, a purpose shared by every provider, the error parameter ignored, a missing cookie not checked, an empty subject accepted, an unverified email accepted, a taken identity ignored, a disabled user signing in (callback and exchange), the state and exchange TTLs, the cookie not cleared, not Secure or not HttpOnly, the link user dropped, the empty-hash warning, an email that is taken signing in, and the three config checks.
-- L7 (2026-11-08) T3: RED (`undefined: provider`) → GREEN. Package `goauth/oauth` with `GitHub` and `Google`.
+- L7 (2026-11-08) T3: RED (`undefined: provider`) → GREEN. Package `go-auth-kit/oauth` with `GitHub` and `Google`.
   - Endpoints are written out literally, because `golang.org/x/oauth2/google` would pull in `cloud.google.com/go/compute/metadata`.
   - HTTP client timeout is 10 s. API responses are read up to 1 MiB.
   - GitHub uses the primary email, with its `verified` flag.
@@ -146,7 +146,7 @@ Non-goals:
     - The code is `base64url(subject).<random>`, and its purpose includes the subject, so no store schema changes.
   - #3 An identity store failure after `ErrIdentityTaken` was reported as `identity_taken`. It is now a logged server error.
   - #4 A rate-limited login start or callback answered with a JSON 429. It now lands on `RedirectURL?error=rate_limited` (and the callback clears the cookie). API routes still answer 429. `allow` is split into `checkLimit` and the 429 writer.
-  - #5 `golang.org/x/oauth2` in the core module went against D11. `goauth/oauth` is now a nested module with a `replace`, the core `go.mod` no longer needs `oauth2`, and the example moved into that module.
+  - #5 `golang.org/x/oauth2` in the core module went against D11. `go-auth-kit/oauth` is now a nested module with a `replace`, the core `go.mod` no longer needs `oauth2`, and the example moved into that module.
   - #6 G7 said `provider_error` where the code uses `server_error`. The doc is fixed.
   - #7 A verified but unusable email is now logged at Warn.
   - #8 The GitHub headers are now set per provider instead of with `if name == "github"`.

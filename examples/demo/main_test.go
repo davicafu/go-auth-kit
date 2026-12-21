@@ -61,7 +61,7 @@ func TestDemo(t *testing.T) {
 	for _, path := range []string{"/", "/reset?token=x", "/magic?token=x"} {
 		w := c.do("GET", path, nil)
 		c.want(w, http.StatusOK)
-		if !strings.Contains(w.Body.String(), "<title>goauth demo</title>") || w.Header().Get("Content-Security-Policy") == "" {
+		if !strings.Contains(w.Body.String(), "<title>go-auth-kit demo</title>") || w.Header().Get("Content-Security-Policy") == "" {
 			t.Fatalf("%s: page not served", path)
 		}
 	}

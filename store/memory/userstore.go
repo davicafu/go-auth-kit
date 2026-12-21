@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // UserStore is an in-memory goauth.UserStore. The zero value is not

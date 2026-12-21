@@ -4,9 +4,9 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/oauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/oauth"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 // Example_oauth turns on sign-in with GitHub and Google. Register

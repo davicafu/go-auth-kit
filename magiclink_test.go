@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 func (e *env) requestMagicLink(t *testing.T, m *recordingMailer, email string, opts ...reqOpt) []goauth.Email {

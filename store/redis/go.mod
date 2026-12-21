@@ -1,9 +1,9 @@
-module github.com/davicafu/goauth/store/redis
+module github.com/davicafu/go-auth-kit/store/redis
 
 go 1.26.0
 
 require (
-	github.com/davicafu/goauth v0.0.0-00010101000000-000000000000
+	github.com/davicafu/go-auth-kit v0.0.0-00010101000000-000000000000
 	github.com/redis/go-redis/v9 v9.23.0
 )
 
@@ -17,4 +17,4 @@ require (
 )
 
 // Until the first tagged release of the core module.
-replace github.com/davicafu/goauth => ../..
+replace github.com/davicafu/go-auth-kit => ../..

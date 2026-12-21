@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 var errHashTaken = errors.New("memory: token hash already exists")

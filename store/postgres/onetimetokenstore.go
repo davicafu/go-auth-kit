@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // OneTimeTokenStore is a goauth.OneTimeTokenStore on the

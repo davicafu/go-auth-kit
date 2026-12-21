@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // RefreshTokenStore is a goauth.RefreshTokenStore on the

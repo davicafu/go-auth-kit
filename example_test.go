@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 // Example wires goauth with the JWT strategy and in-memory stores. It is

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>goauth demo</title>
+<title>go-auth-kit demo</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#647086; --line:#dde1e8; --ok:#1a7f4b; --bad:#b42318; --accent:#2f5bd3; }
   * { box-sizing: border-box; }
@@ -34,7 +34,7 @@
 </head>
 <body>
 <header>
-  <h1>goauth demo</h1>
+  <h1>go-auth-kit demo</h1>
   <span id="whoami">Not signed in</span>
 </header>
 <div id="banner"></div>
@@ -96,19 +96,19 @@
 
   <section>
     <h2>Outbox <span class="muted">(demo only)</span></h2>
-    <p class="hint">The emails goauth asked the Mailer to send.</p>
+    <p class="hint">The emails go-auth-kit asked the Mailer to send.</p>
     <ul class="plain" id="outbox"></ul>
   </section>
 
   <section>
     <h2>Audit events <span class="muted">(demo only)</span></h2>
-    <p class="hint">What goauth records through its AuditSink, newest first. No password, token or session ID ever appears.</p>
+    <p class="hint">What go-auth-kit records through its AuditSink, newest first. No password, token or session ID ever appears.</p>
     <div class="log" id="events"></div>
   </section>
 
   <section class="wide">
     <h2>HTTP calls</h2>
-    <p class="hint">Each request this page made and goauth's answer.</p>
+    <p class="hint">Each request this page made and go-auth-kit's answer.</p>
     <div class="log" id="calls"></div>
   </section>
 </main>
@@ -247,7 +247,7 @@ $("passkeyLogin").onclick = async () => {
 };
 
 // Pages opened from an email link: /reset?token=... and /magic?token=...
-// The token is POSTed to goauth only when the user confirms, never on load.
+// The token is POSTed to go-auth-kit only when the user confirms, never on load.
 const token = new URLSearchParams(location.search).get("token");
 if (token && (location.pathname === "/reset" || location.pathname === "/magic")) {
   $("linkPanel").style.display = "block";

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // TestPasskeyStore runs the PasskeyStore contract. newStore must return

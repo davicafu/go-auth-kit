@@ -19,8 +19,8 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/passkey"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/passkey"
 )
 
 const (

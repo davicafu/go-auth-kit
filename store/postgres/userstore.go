@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // UserStore is a goauth.UserStore on the goauth_users table.

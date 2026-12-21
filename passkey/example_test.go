@@ -4,9 +4,9 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/davicafu/goauth"
-	"github.com/davicafu/goauth/passkey"
-	"github.com/davicafu/goauth/store/memory"
+	goauth "github.com/davicafu/go-auth-kit"
+	"github.com/davicafu/go-auth-kit/passkey"
+	"github.com/davicafu/go-auth-kit/store/memory"
 )
 
 // Example turns on passkeys for https://app.example.com. A signed-in user

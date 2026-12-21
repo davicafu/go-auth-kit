@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davicafu/goauth"
+	goauth "github.com/davicafu/go-auth-kit"
 )
 
 // OneTimeTokenStore is an in-memory goauth.OneTimeTokenStore. Create it
