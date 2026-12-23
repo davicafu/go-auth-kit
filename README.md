@@ -17,6 +17,7 @@
 - **OAuth login**: GitHub and Google
 - **Password reset** and **magic-link login**, opt-in, with single-use, expiring tokens
 - **Passkeys** (WebAuthn), opt-in, in their own module
+- **Passwordless**: passwords can be turned off, and accounts created from an email alone
 - **Rate limiting** on auth endpoints (in-memory or Redis)
 - **Audit logs** for security-relevant events via a pluggable `AuditSink` (default: `log/slog`)
 - **Two user-management modes**
@@ -177,6 +178,27 @@ goauth.Config{
 - **A reset** checks the new password first (a weak one does not use up the link), then ends every session or refresh token, stores the new password and invalidates the user's other reset links and pending magic links. Sessions end before the password changes, so a failure never leaves the new password with the old sessions alive. It does not sign the user in.
 - `e.URL` contains the token: do not log it.
 - For your own flow, use `a.RequestPasswordReset`, `a.ResetPassword`, `a.RequestMagicLink` and `a.VerifyMagicLink`, which run synchronously and return errors.
+
+## Without passwords
+
+`Password: goauth.PasswordConfig{Disabled: true}` turns passwords off: `/register`, `/login`, `/password/forgot` and `/password/reset` answer `404`, their Go functions return `goauth.ErrNotEnabled`, and `PasswordReset` is ignored. `goauth.New` fails unless OAuth or magic links are on, because nobody could sign in for the first time (a passkey can only be added by a signed-in user).
+
+OAuth creates its own accounts. For magic links, which only go to existing accounts, create the account from Go when your application decides to, for example when someone accepts an invitation:
+
+```go
+id, err := a.CreateUser(ctx, email) // no password, no email sent
+if err != nil && !errors.Is(err, goauth.ErrEmailTaken) {
+    return err
+}
+// id.UserID is set only for a new account
+err = a.RequestMagicLink(ctx, email) // emails the sign-in link
+```
+
+- **`CreateUser` has no endpoint.** `ErrEmailTaken` reveals that an account exists, so do not pass it on to anonymous clients. It also works with passwords on; the user can then set one through a password reset.
+- **An existing account may not belong to the invited person.** With passwords on, anyone can register an email they do not own. Before giving an existing account access to something, let its owner sign in and accept.
+- **OAuth does not open these accounts at first.** Accounts are never linked by email, so a user created with `CreateUser` who tries Google first is refused with `account_exists`. They sign in with a magic link once and link the provider from inside the app. The same goes for users who only had a password: turn on magic links before turning passwords off, or they are locked out.
+- **Existing passwords** are kept but cannot be used, and work again if you turn passwords back on.
+- **There is no password reset to clean up an account.** To take back a compromised one, the user signs in, calls `/logout-all` and deletes the passkeys they do not recognize.
 
 ## OAuth sign-in
 

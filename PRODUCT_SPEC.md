@@ -54,6 +54,7 @@ Go backend developers building services (monoliths or microservices) who need au
 | D17 | Every sign-in method beyond email + password (password reset, magic link, OAuth, passkeys) is opt-in: a method that is not configured has no endpoints. Delivered as M6 (reset + magic link), M7 (OAuth), M8 (passkeys) | Requested 2026-11-08: "me gustaría también que se pudiera la osoivkifad de passkey y magiclink todo según seleccione y active quien use el kit" (sic). Reset and magic link share one mechanism (a single-use token sent by email); passkeys depend on `go-webauthn/webauthn`, whose dependency tree belongs in its own nested module (D11) |
 | D18 | OAuth never links an existing account by email: a provider account whose email already has an account is refused (`account_exists`), and linking is explicit, from a signed-in session, and completes only for the user who started it. A password reset removes every linked identity. Under JWT, the callback hands the app a 60-second single-use exchange code in the URL fragment | Approved 2026-11-08 ("si, se garantiza la seguridad siempre en un modulo como este"). go-auth-kit does not verify emails at password registration, so linking by email would allow account pre-hijacking. Resolves the open question on account linking |
 | D19 | Passkeys are added only by a signed-in user (no sign-up with a passkey), at most 5 per user, with user verification and discoverable credentials required and no attestation. Ceremony state is a 5-minute single-use one-time token. A sign-in whose signature counter did not increase is refused. A password reset removes every passkey | Approved 2026-11-11 ("limita a máximo 5 passkeys por usuario; lod emas si lo apruebo", sic). The reset rule follows D18: whoever controlled the account before the reset loses a passkey they registered |
+| D20 | Passwords can be turned off (`Config.Password.Disabled`), which needs OAuth or magic links. Accounts can be created from an email alone, only from Go (`Auth.CreateUser`) | Requested 2026-12-23. On by default, so existing applications see no change. No public endpoint: each application decides when an account is created. See docs/features/passwordless.md |
 
 ## 6. Functional requirements
 
@@ -111,6 +112,11 @@ Go backend developers building services (monoliths or microservices) who need au
 
 - **FR-38** Opt-in passwordless login: `POST /magic-link` accepts an email and always responds the same way; an existing, enabled account receives a single-use, short-lived link through the `Mailer`.
 - **FR-39** The link is consumed by `POST /magic-link/verify`, which signs the user in with the configured strategy. Tokens are random, stored hashed and single-use.
+
+### 6.7c Without passwords
+
+- **FR-42** Passwords can be turned off: registration, login by password and password reset have no endpoints. Construction fails if neither OAuth nor magic links are enabled.
+- **FR-43** A Go function creates an account without a password from an email. It has no endpoint.
 
 ### 6.9 Passkeys
 
@@ -209,7 +215,7 @@ Single `Config` struct with functional options for advanced cases. Highlights:
 
 | Method | Path | Strategy | Description |
 |--------|------|----------|-------------|
-| POST | `/register` | both (managed mode) | Create account |
+| POST | `/register` | both (managed mode) | Create account (not with passwords off, nor `/login` and `/password/*`) |
 | POST | `/login` | both | Email + password login |
 | POST | `/logout` | both | Invalidate session / revoke refresh token |
 | POST | `/logout-all` | both | Invalidate all sessions/tokens of the user |

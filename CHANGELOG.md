@@ -14,6 +14,7 @@ The first release, planned as v1.0.0 of every module listed in [docs/RELEASING.m
 - Rate limits on by default (in memory, or Redis), fixed windows per IP and per email.
 - Audit events through a pluggable `AuditSink` (default: `log/slog`), with no secrets recorded.
 - Opt-in password reset and magic links, with single-use, expiring tokens sent through a `Mailer`.
+- `Config.Password.Disabled` turns passwords off; it needs OAuth or magic links. `Auth.CreateUser` creates an account from an email alone, from Go only.
 - Opt-in OAuth sign-in, sign-up and explicit linking, with state and PKCE; GitHub and Google providers in the `oauth` module.
 - Opt-in WebAuthn passkeys (discoverable credentials, user verification required, at most 5 per user) in the `passkey` module.
 - Stores: in memory, Postgres (`store/postgres`, SQL migrations `0001`–`0004`) and Redis (`store/redis`), with shared contract tests in `storetest`.

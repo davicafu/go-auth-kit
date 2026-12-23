@@ -111,6 +111,12 @@ type Config struct {
 
 // PasswordConfig configures password hashing and policy.
 type PasswordConfig struct {
+	// Disabled turns passwords off: POST /register, /login,
+	// /password/forgot and /password/reset do not exist, their Go functions
+	// return ErrNotEnabled and Config.PasswordReset is ignored. Needs OAuth
+	// or MagicLink, or nobody could sign in for the first time. Stored
+	// hashes are kept, and work again if passwords are turned back on.
+	Disabled bool
 	// BcryptCost of the default hasher. Zero means DefaultBcryptCost.
 	BcryptCost int
 	// MinLength in characters. Zero means DefaultMinPasswordLength.
@@ -123,10 +129,12 @@ type PasswordConfig struct {
 
 // Auth is the entry point of the module. It is safe for concurrent use.
 type Auth struct {
-	users     UserStore
-	hasher    PasswordHasher
-	minLength int
-	check     func(ctx context.Context, password string) error
+	users UserStore
+	// passwordOff is Config.Password.Disabled.
+	passwordOff bool
+	hasher      PasswordHasher
+	minLength   int
+	check       func(ctx context.Context, password string) error
 	// dummyHash is compared against when the email is unknown, so failed
 	// logins take the same time whether or not the account exists.
 	dummyHash string
@@ -201,13 +209,14 @@ func New(cfg Config) (*Auth, error) {
 	}
 
 	a := &Auth{
-		users:     cfg.Users,
-		hasher:    hasher,
-		minLength: minLength,
-		check:     cfg.Password.Check,
-		now:       cfg.Now,
-		logger:    cfg.Logger,
-		strategy:  cfg.Strategy,
+		users:       cfg.Users,
+		passwordOff: cfg.Password.Disabled,
+		hasher:      hasher,
+		minLength:   minLength,
+		check:       cfg.Password.Check,
+		now:         cfg.Now,
+		logger:      cfg.Logger,
+		strategy:    cfg.Strategy,
 	}
 	if a.now == nil {
 		a.now = func() time.Time { return time.Now().UTC() }
@@ -242,6 +251,10 @@ func New(cfg Config) (*Auth, error) {
 	}
 	if err := a.configureOAuth(cfg); err != nil {
 		return nil, err
+	}
+	if a.passwordOff && a.magic == nil && a.oauth == nil {
+		// Passkeys do not count: only a signed-in user can add one.
+		return nil, fmt.Errorf("%w: Password.Disabled needs OAuth or MagicLink, or nobody could sign in for the first time", ErrInvalidConfig)
 	}
 	if err := a.configurePasskeys(cfg); err != nil {
 		return nil, err
@@ -297,8 +310,12 @@ func (a *Auth) configureStrategy(cfg Config) error {
 
 // Register creates a managed-mode account. It returns ErrInvalidEmail,
 // ErrPasswordTooShort, ErrPasswordTooLong (from the hasher),
-// ErrPasswordRejected or ErrEmailTaken for invalid input.
+// ErrPasswordRejected or ErrEmailTaken for invalid input, and ErrNotEnabled
+// when Config.Password.Disabled is set.
 func (a *Auth) Register(ctx context.Context, email, password string) (Identity, error) {
+	if a.passwordOff {
+		return Identity{}, ErrNotEnabled
+	}
 	password = normalizePassword(password)
 	email, err := normalizeEmail(email)
 	if err != nil {
@@ -312,6 +329,12 @@ func (a *Auth) Register(ctx context.Context, email, password string) (Identity, 
 	if err != nil {
 		return Identity{}, fmt.Errorf("goauth: hash password: %w", err)
 	}
+	return a.createUser(ctx, email, hash)
+}
+
+// createUser stores a new account. email is already normalized; an empty
+// hash means no password.
+func (a *Auth) createUser(ctx context.Context, email, hash string) (Identity, error) {
 	now := a.now()
 	u := User{ID: rand.Text(), Email: email, PasswordHash: hash, CreatedAt: now, UpdatedAt: now}
 	if err := a.users.Create(ctx, u); err != nil {
@@ -323,15 +346,34 @@ func (a *Auth) Register(ctx context.Context, email, password string) (Identity, 
 	return Identity{UserID: u.ID, Email: u.Email}, nil
 }
 
+// CreateUser creates an account without a password from an email address,
+// for example when an invitation is accepted. It returns ErrInvalidEmail or
+// ErrEmailTaken for invalid input. It sends no email and records no audit
+// event: follow it with RequestMagicLink to let the user in.
+//
+// No endpoint calls it, so the application decides who may. ErrEmailTaken
+// reveals that an account exists: do not pass it on to anonymous clients.
+func (a *Auth) CreateUser(ctx context.Context, email string) (Identity, error) {
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return Identity{}, err
+	}
+	return a.createUser(ctx, email, "")
+}
+
 // Login verifies an email and password. Every credential failure (unknown
 // email, wrong password, disabled account, malformed input) returns
 // exactly ErrInvalidCredentials. An unusable stored hash (for example an
 // account without a password) counts as a credential failure. Other errors
-// come from the store.
+// come from the store. It returns ErrNotEnabled when
+// Config.Password.Disabled is set.
 //
 // When the stored hash uses outdated parameters it is replaced
 // transparently; a failure to store the new hash does not fail the login.
 func (a *Auth) Login(ctx context.Context, email, password string) (Identity, error) {
+	if a.passwordOff {
+		return Identity{}, ErrNotEnabled
+	}
 	id, _, err := a.login(ctx, email, password)
 	return id, err
 }

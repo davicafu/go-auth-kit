@@ -116,8 +116,10 @@ func (l *emailLink) link(token string) string {
 
 func (a *Auth) configureEmailLinks(cfg Config) error {
 	var err error
-	if a.reset, err = resolveEmailLink("PasswordReset", cfg.PasswordReset, DefaultPasswordResetTTL); err != nil {
-		return err
+	if !a.passwordOff {
+		if a.reset, err = resolveEmailLink("PasswordReset", cfg.PasswordReset, DefaultPasswordResetTTL); err != nil {
+			return err
+		}
 	}
 	if a.magic, err = resolveEmailLink("MagicLink", cfg.MagicLink, DefaultMagicLinkTTL); err != nil {
 		return err

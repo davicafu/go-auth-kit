@@ -19,12 +19,15 @@ const (
 //
 //	mux.Handle("/auth/", http.StripPrefix("/auth", a.Handler()))
 //
-// Endpoints: POST /register, /login, /logout, /logout-all, GET /me (identity,
-// roles and permissions) and, with StrategyJWT, POST /refresh. Responses are JSON and never cached.
+// Endpoints: POST /register and /login (unless Config.Password.Disabled is
+// set), POST /logout, /logout-all, GET /me (identity, roles and permissions)
+// and, with StrategyJWT, POST /refresh. Responses are JSON and never cached.
 func (a *Auth) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /register", a.handleRegister)
-	mux.HandleFunc("POST /login", a.handleLogin)
+	if !a.passwordOff {
+		mux.HandleFunc("POST /register", a.handleRegister)
+		mux.HandleFunc("POST /login", a.handleLogin)
+	}
 	mux.HandleFunc("POST /logout", a.handleLogout)
 	mux.Handle("POST /logout-all", a.requireIdentity(http.HandlerFunc(a.handleLogoutAll)))
 	mux.Handle("GET /me", a.requireIdentity(http.HandlerFunc(a.handleMe)))
